@@ -81,6 +81,9 @@ DEFAULT_PROPERTY_DESCRIPTIONS: Dict[str, Dict[str, str]] = {
         "reset_rules_cache": "Optional: set true to clear in-memory project rules seen cursors and doc cache so rules can be freshly injected.",
         "reconcile_limit": "Return last N (1..20) in-flight & completed tool call receipts to reconcile stream/timeout interruptions (0 = off)",
         "recover_session": "Return deterministic _session_recovery_anchor for the current caller/session_id after context compaction",
+        "inspect": "Optional shell-free read-only host diagnostics: 'ports'|'processes'|'toolchains'|'hardware'|'all' or comma-separated combination (default '' = off)",
+        "inspect_filter": "Optional case-insensitive substring filter for inspect ('ports' port/pid/exe, 'processes' exe/pid, 'toolchains' tool name)",
+        "inspect_limit": "Optional max items returned for 'ports' or 'processes' inspect (1..200, default 40)",
     },
     "find_files": {
         "path": "Directory root (no glob)",

@@ -582,6 +582,9 @@ def get_status(
     tail_lines: int = 80,
     guide: str = "",
     open_page: str = "",
+    inspect: str = "",
+    inspect_filter: str = "",
+    inspect_limit: int = 40,
     *,
     allow_open_page: bool = True,
     open_blocked_reason: str = "",
@@ -696,6 +699,22 @@ def get_status(
         }
         if disk is not None:
             merged["disk"] = disk
+        clean_inspect_bg = str(inspect or "").strip()
+        if clean_inspect_bg:
+            from cosmos_mcp.core.sys_inspect import run_system_inspect
+
+            insp_res = run_system_inspect(
+                clean_inspect_bg,
+                inspect_filter=inspect_filter,
+                inspect_limit=inspect_limit,
+                workspace=default_ws,
+                guard=g,
+            )
+            merged["inspect"] = insp_res
+            if not insp_res.get("ok"):
+                merged["ok"] = False
+                merged["error_code"] = insp_res.get("error_code", "INVALID_PARAMETER")
+                merged["error"] = insp_res.get("error", "Invalid inspect parameter")
         for k in (
             "device_label",
             "prefix",
@@ -805,5 +824,22 @@ def get_status(
         if guide_doc.get("unknown_guide_fallback"):
             out["requested_guide"] = guide_doc.get("requested_guide", clean_guide)
             out["unknown_guide_fallback"] = True
+
+    clean_inspect = str(inspect or "").strip()
+    if clean_inspect:
+        from cosmos_mcp.core.sys_inspect import run_system_inspect
+
+        insp_res = run_system_inspect(
+            clean_inspect,
+            inspect_filter=inspect_filter,
+            inspect_limit=inspect_limit,
+            workspace=default_ws,
+            guard=g,
+        )
+        out["inspect"] = insp_res
+        if not insp_res.get("ok"):
+            out["ok"] = False
+            out["error_code"] = insp_res.get("error_code", "INVALID_PARAMETER")
+            out["error"] = insp_res.get("error", "Invalid inspect parameter")
 
     return out
