@@ -18,6 +18,7 @@ from pathlib import Path
 import re
 import shutil
 import sys
+import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from cosmos_mcp.capabilities import load_registered_providers
@@ -28,6 +29,7 @@ from cosmos_mcp.core import (
     git_ops as git_core_ops,
     memory as workspace_memory,
     patch as patch_ops,
+    pipeline as pipeline_ops,
     search_nav,
     web as web_research,
 )
@@ -56,7 +58,7 @@ from cosmos_mcp.core.guard import (
 )
 from cosmos_mcp.core.path_heal import is_link_or_junction
 from cosmos_mcp.core.proc import ProcessManager
-from cosmos_mcp.protocol.dispatcher import get_active_dispatcher
+from cosmos_mcp.protocol.dispatcher import get_active_dispatcher, get_active_tool_call_ctx
 from cosmos_mcp.protocol.ergonomics import (
     DEFAULT_PUBLIC_MINDBOARD_POLICY,
     SessionSidebandTracker,
@@ -681,8 +683,12 @@ def build_core_tools(
         enforce_unread_overwrite=enforce_unread_overwrite,
     )
     status_ro_var: contextvars.ContextVar[bool] = contextvars.ContextVar("cosmos_status_call_readonly", default=False)
+    pipeline_depth_var: contextvars.ContextVar[int] = contextvars.ContextVar("cosmos_pipeline_depth", default=0)
 
     class _GetStatusReadonlyContextHook(ExecutionHook):
+        def __init__(self) -> None:
+            self._tokens: Dict[str, Tuple[contextvars.Token[bool], contextvars.Token[bool]]] = {}
+
         def before_call(self, ctx: Any) -> Optional[Dict[str, Any]]:
             is_ro = bool(getattr(ctx, "readonly_endpoint", False))
             raw_scopes = getattr(ctx, "scopes", None)
@@ -690,14 +696,31 @@ def build_core_tools(
                 sc_set = {str(s).strip() for s in raw_scopes if str(s).strip()}
                 if not (sc_set & {"mcp:tools", "workspace", "server:admin"}):
                     is_ro = True
-            status_ro_var.set(is_ro)
-            _READONLY_CALL_CTX.set(is_ro)
+            t_ro = status_ro_var.set(is_ro)
+            t_ctx = _READONLY_CALL_CTX.set(is_ro)
+            cid = str(getattr(ctx, "call_id", "") or "")
+            if cid:
+                self._tokens[cid] = (t_ro, t_ctx)
             return None
 
+        def _reset_tokens(self, ctx: Any) -> None:
+            cid = str(getattr(ctx, "call_id", "") or "")
+            toks = self._tokens.pop(cid, None) if cid else None
+            if toks is not None:
+                with contextlib.suppress(ValueError):
+                    status_ro_var.reset(toks[0])
+                with contextlib.suppress(ValueError):
+                    _READONLY_CALL_CTX.reset(toks[1])
+            else:
+                status_ro_var.set(False)
+                _READONLY_CALL_CTX.set(False)
+
+        def cleanup_on_short_circuit(self, ctx: Any) -> None:
+            self._reset_tokens(ctx)
+
         def after_call(self, ctx: Any, result: Any, error: Optional[BaseException], duration_ms: float) -> Any:
-            _ = (ctx, error, duration_ms)
-            status_ro_var.set(False)
-            _READONLY_CALL_CTX.set(False)
+            _ = (error, duration_ms)
+            self._reset_tokens(ctx)
             return result
 
     status_ro_hook = _GetStatusReadonlyContextHook()
@@ -1775,6 +1798,300 @@ def build_core_tools(
             guard=g,
         )
 
+    async def _h_run_pipeline(
+        steps: Any,
+        vars: Any = None,
+        timeout_seconds: float = 90.0,
+        return_intermediate: bool = True,
+        max_total_chars: int = 32000,
+        caller: str = "",
+        session_id: str = "",
+    ) -> Dict[str, Any]:
+        if pipeline_depth_var.get() >= 1:
+            return {
+                "ok": False,
+                "pipeline": True,
+                "blocked_by_guardrail": True,
+                "error_code": "ERR_PIPELINE_RECURSION_FORBIDDEN",
+                "error": "Nested/recursive `run_pipeline` calls are prohibited.",
+            }
+        step_specs, s_err = pipeline_ops.coerce_steps_list(steps)
+        if s_err is not None:
+            return {"ok": False, "pipeline": True, "error_code": "INVALID_PARAMETER", "error": s_err}
+        vars_map, v_err = pipeline_ops.coerce_vars_dict(vars)
+        if v_err is not None:
+            return {"ok": False, "pipeline": True, "error_code": "INVALID_PARAMETER", "error": v_err}
+
+        disp = get_active_dispatcher()
+        if disp is None:
+            return {
+                "ok": False,
+                "pipeline": True,
+                "error_code": "ERR_DISPATCHER_UNAVAILABLE",
+                "error": "Active KernelDispatcher is unavailable for run_pipeline.",
+            }
+        outer_ctx = get_active_tool_call_ctx()
+        eff_caller = (outer_ctx.caller if outer_ctx is not None else caller) or ""
+        eff_sid = (outer_ctx.session_id if outer_ctx is not None else session_id) or ""
+        eff_scopes = outer_ctx.scopes if outer_ctx is not None else None
+        eff_ro = bool(outer_ctx.readonly_endpoint) if outer_ctx is not None else bool(status_ro_var.get())
+        eff_hint = (outer_ctx.session_hint if outer_ctx is not None else "pipeline") or "pipeline"
+        eff_plat = (outer_ctx.client_platform if outer_ctx is not None else "") or ""
+
+        eff_timeout = max(
+            5.0,
+            min(float(timeout_seconds or pipeline_ops.DEFAULT_PIPELINE_TIMEOUT_SECONDS), pipeline_ops.MAX_PIPELINE_TIMEOUT_SECONDS),
+        )
+        t_start = time.monotonic()
+        deadline = t_start + eff_timeout
+        step_outputs: Dict[str, Dict[str, Any]] = {}
+        step_records: List[Dict[str, Any]] = []
+        aborted = False
+        timed_out = False
+        failed_step_id = ""
+        disp_pfx_low = f"{disp.prefix.lower()}_" if disp.prefix else ""
+
+        depth_tok = pipeline_depth_var.set(pipeline_depth_var.get() + 1)
+        try:
+            for sp in step_specs:
+                sid = sp["id"]
+                s_idx = sp["index"]
+                raw_tool = sp["tool"]
+                on_err = sp["on_error"]
+                if aborted:
+                    step_records.append(
+                        {
+                            "id": sid,
+                            "index": s_idx,
+                            "tool": raw_tool,
+                            "ok": False,
+                            "skipped": True,
+                            "skip_reason": "previous_step_failed",
+                            "duration_ms": 0,
+                        }
+                    )
+                    continue
+                if time.monotonic() >= deadline:
+                    timed_out = True
+                    aborted = True
+                    failed_step_id = failed_step_id or sid
+                    step_records.append(
+                        {
+                            "id": sid,
+                            "index": s_idx,
+                            "tool": raw_tool,
+                            "ok": False,
+                            "skipped": True,
+                            "skip_reason": "pipeline_timeout",
+                            "duration_ms": 0,
+                        }
+                    )
+                    continue
+
+                cond_ok, cond_err = pipeline_ops.evaluate_pipeline_condition(sp.get("when"), step_outputs, vars_map)
+                if cond_err is not None:
+                    err_res = {"ok": False, "error_code": "INVALID_PARAMETER", "error": cond_err}
+                    step_outputs[sid] = {"ok": False, "skipped": False, "tool": raw_tool, "json": err_res}
+                    step_records.append(
+                        {
+                            "id": sid,
+                            "index": s_idx,
+                            "tool": raw_tool,
+                            "ok": False,
+                            "skipped": False,
+                            "duration_ms": 0,
+                            "result": err_res,
+                        }
+                    )
+                    if on_err == "stop":
+                        aborted = True
+                        failed_step_id = sid
+                    continue
+                if not cond_ok:
+                    step_outputs[sid] = {"ok": True, "skipped": True, "tool": raw_tool, "json": {}}
+                    step_records.append(
+                        {
+                            "id": sid,
+                            "index": s_idx,
+                            "tool": raw_tool,
+                            "ok": True,
+                            "skipped": True,
+                            "skip_reason": "when_false",
+                            "duration_ms": 0,
+                        }
+                    )
+                    continue
+
+                tool_low = raw_tool.strip().lower()
+                tool_base = tool_low[len(disp_pfx_low) :] if (disp_pfx_low and tool_low.startswith(disp_pfx_low)) else tool_low
+                if tool_base == "run_pipeline":
+                    rec_err = {
+                        "ok": False,
+                        "blocked_by_guardrail": True,
+                        "error_code": "ERR_PIPELINE_RECURSION_FORBIDDEN",
+                        "error": "Nested/recursive `run_pipeline` calls are prohibited.",
+                    }
+                    step_outputs[sid] = {"ok": False, "skipped": False, "tool": raw_tool, "json": rec_err}
+                    step_records.append(
+                        {
+                            "id": sid,
+                            "index": s_idx,
+                            "tool": raw_tool,
+                            "ok": False,
+                            "skipped": False,
+                            "duration_ms": 0,
+                            "result": rec_err,
+                        }
+                    )
+                    if on_err == "stop":
+                        aborted = True
+                        failed_step_id = sid
+                    continue
+
+                resolved_args, tmpl_err = pipeline_ops.resolve_pipeline_templates(sp["args"], step_outputs, vars_map)
+                if tmpl_err is not None:
+                    t_err_res = {"ok": False, "error_code": "ERR_PIPELINE_TEMPLATE_REF", "error": tmpl_err}
+                    step_outputs[sid] = {"ok": False, "skipped": False, "tool": raw_tool, "json": t_err_res}
+                    step_records.append(
+                        {
+                            "id": sid,
+                            "index": s_idx,
+                            "tool": raw_tool,
+                            "ok": False,
+                            "skipped": False,
+                            "duration_ms": 0,
+                            "result": t_err_res,
+                        }
+                    )
+                    if on_err == "stop":
+                        aborted = True
+                        failed_step_id = sid
+                    continue
+
+                call_args = dict(resolved_args) if isinstance(resolved_args, dict) else {}
+                step_sid = str(call_args.get("session_id") or "").strip()
+                step_caller = str(call_args.get("caller") or "").strip()
+                if (eff_sid and step_sid and step_sid != eff_sid) or (
+                    eff_caller and step_caller and step_caller != eff_caller
+                ):
+                    spoof_err = {
+                        "ok": False,
+                        "blocked_by_guardrail": True,
+                        "error_code": "ERR_PIPELINE_SESSION_SPOOF_BLOCKED",
+                        "error": "Pipeline step cannot override outer `session_id` or `caller` identity.",
+                    }
+                    step_outputs[sid] = {"ok": False, "skipped": False, "tool": raw_tool, "json": spoof_err}
+                    step_records.append(
+                        {
+                            "id": sid,
+                            "index": s_idx,
+                            "tool": raw_tool,
+                            "ok": False,
+                            "skipped": False,
+                            "duration_ms": 0,
+                            "result": spoof_err,
+                        }
+                    )
+                    if on_err == "stop":
+                        aborted = True
+                        failed_step_id = sid
+                    continue
+                if eff_sid:
+                    call_args["session_id"] = eff_sid
+                if eff_caller:
+                    call_args["caller"] = eff_caller
+
+                rem_s = max(0.1, deadline - time.monotonic())
+                step_t0 = time.monotonic()
+                try:
+                    raw_res, is_err = await asyncio.wait_for(
+                        disp.call_tool_raw(
+                            raw_tool,
+                            call_args,
+                            scopes=eff_scopes,
+                            readonly_only=eff_ro,
+                            session_hint=eff_hint,
+                            client_platform=eff_plat,
+                        ),
+                        timeout=rem_s,
+                    )
+                except asyncio.TimeoutError:
+                    step_dur = int(round((time.monotonic() - step_t0) * 1000))
+                    timed_out = True
+                    aborted = True
+                    failed_step_id = sid
+                    to_res = {
+                        "ok": False,
+                        "timed_out": True,
+                        "error_code": "ERR_PIPELINE_TIMEOUT",
+                        "error": f"Step `{sid}` exceeded remaining pipeline timeout ({eff_timeout:g}s).",
+                    }
+                    step_outputs[sid] = {"ok": False, "skipped": False, "tool": raw_tool, "json": to_res}
+                    step_records.append(
+                        {
+                            "id": sid,
+                            "index": s_idx,
+                            "tool": raw_tool,
+                            "ok": False,
+                            "skipped": False,
+                            "timed_out": True,
+                            "duration_ms": step_dur,
+                            "result": to_res,
+                        }
+                    )
+                    continue
+
+                step_dur = int(round((time.monotonic() - step_t0) * 1000))
+                norm_res = pipeline_ops.normalize_step_result_payload(raw_res)
+                step_ok = (not is_err) and bool(norm_res.get("ok", True))
+                step_outputs[sid] = {"ok": step_ok, "skipped": False, "tool": raw_tool, "json": norm_res}
+                step_records.append(
+                    {
+                        "id": sid,
+                        "index": s_idx,
+                        "tool": raw_tool,
+                        "ok": step_ok,
+                        "skipped": False,
+                        "duration_ms": step_dur,
+                        "result": norm_res,
+                    }
+                )
+                if not step_ok and on_err == "stop":
+                    aborted = True
+                    failed_step_id = sid
+        finally:
+            pipeline_depth_var.reset(depth_tok)
+
+        budgeted_steps, total_chars, truncated = pipeline_ops.apply_pipeline_output_budget(
+            step_records,
+            return_intermediate=bool(return_intermediate),
+            max_total_chars=int(max_total_chars or pipeline_ops.DEFAULT_PIPELINE_MAX_TOTAL_CHARS),
+        )
+        executed_count = sum(1 for r in budgeted_steps if not r.get("skipped"))
+        passed_count = sum(1 for r in budgeted_steps if not r.get("skipped") and r.get("ok"))
+        failed_count = sum(1 for r in budgeted_steps if not r.get("skipped") and not r.get("ok"))
+        skipped_count = sum(1 for r in budgeted_steps if r.get("skipped"))
+        final_rec = next((r for r in reversed(budgeted_steps) if not r.get("skipped") and "result" in r), None)
+        out_p: Dict[str, Any] = {
+            "ok": (failed_count == 0 and not timed_out),
+            "pipeline": True,
+            "count": len(budgeted_steps),
+            "executed_count": executed_count,
+            "passed_count": passed_count,
+            "failed_count": failed_count,
+            "skipped_count": skipped_count,
+            "timed_out": timed_out,
+            "duration_ms": int(round((time.monotonic() - t_start) * 1000)),
+            "truncated": truncated,
+            "total_returned_chars": total_chars,
+            "final_step_id": final_rec["id"] if final_rec else "",
+            "final_result": final_rec.get("result") if final_rec else None,
+            "steps": budgeted_steps,
+        }
+        if failed_step_id:
+            out_p["failed_step_id"] = failed_step_id
+        return out_p
+
     async def _h_web_research(
         action: str = "search",
         query: str = "",
@@ -2601,6 +2918,43 @@ def build_core_tools(
             param_aliases={"workdir": "cwd", "repo": "cwd", "msg": "message", "files": "paths"},
             action_param="action",
             action_enum=git_core_ops.GIT_ALL_ACTIONS,
+        ),
+        ToolSpec(
+            base_name="run_pipeline",
+            handler=_h_run_pipeline,
+            safety_band=SafetyBand.READONLY,
+            title="Declarative Multi-Step Pipeline",
+            description=_ensure_first_sentence_no_internal_dots(
+                "Execute 1 to 12 declarative tool steps in one round trip with `{{steps.<id>.json.<path>}}` template references, "
+                "zero `eval`/`exec` `when` conditions, `on_error` stop/continue policies, and full per-step permission enforcement via `KernelDispatcher`."
+            ),
+            input_schema=_obj_schema(
+                {
+                    "steps": _prop(
+                        "array",
+                        "Ordered list of 1..12 steps ({id, tool, args, on_error, when})",
+                        items={
+                            "type": "object",
+                            "properties": {
+                                "id": _prop("string", "Optional unique step identifier"),
+                                "tool": _prop("string", "Target tool name (prefixed or unprefixed; recursion blocked)"),
+                                "args": _prop("object", "Tool arguments supporting {{steps.<id>.json.<path>}} and {{vars.<key>}}"),
+                                "on_error": _prop("string", "stop|continue", enum=["stop", "continue"], default="stop"),
+                                "when": _prop("object", "Optional declarative condition ({path, equals|not_equals|truthy|contains|not_contains} or {exists})"),
+                            },
+                            "required": ["tool"],
+                        },
+                    ),
+                    "vars": _prop("object", "Optional input variables referenced as {{vars.<key>}}"),
+                    "timeout_seconds": _prop("number", "Total pipeline timeout in seconds (5..180)", default=90.0),
+                    "return_intermediate": _prop("boolean", "Include intermediate step results (False keeps only final step payload)", default=True),
+                    "max_total_chars": _prop("integer", "Total JSON output budget across steps (2000..200000)", default=32000),
+                },
+                required=("steps",),
+            ),
+            idempotent=False,
+            open_world=False,
+            oauth_scope="server:read",
         ),
         ToolSpec(
             base_name="batch_probe",

@@ -118,13 +118,13 @@ def _build_dispatcher(
 
 def test_git_ops_schema_17_core_tools_and_l1_l2_readonly_projection(tmp_path: Path) -> None:
     repo, _bare = _init_repo_with_remote(tmp_path)
-    assert len(DEFAULT_CORE_TOOLS) == 17
+    assert len(DEFAULT_CORE_TOOLS) == 18
     assert "git_ops" in DEFAULT_CORE_TOOLS
     assert MIXED_TOOL_READONLY_ACTIONS["git_ops"] == ("status", "diff", "diff_stat", "log")
 
     _pol3, disp3, _g3, _pm3 = _build_dispatcher(repo, tmp_path / "st3", tier="L3")
     l3_tools = {t["name"]: t for t in disp3.list_tool_dicts()}
-    assert len(l3_tools) == 17
+    assert len(l3_tools) == 18
     assert l3_tools["pc_git_ops"]["inputSchema"]["properties"]["action"]["enum"] == list(
         git_core_ops.GIT_ALL_ACTIONS
     )

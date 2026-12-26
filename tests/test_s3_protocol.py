@@ -247,11 +247,11 @@ def test_12_core_tools_tier_exposure_and_silent_legacy_aliases(tmp_path: Path) -
 
     policy, dispatcher = _build_mounted_dispatcher(ws_dir, st_dir, tier="tier3_workspace_dev")
 
-    # 1) L3 exposes strictly 17 canonical tools in exact order
+    # 1) L3 exposes strictly 18 canonical tools in exact order
     l3_tools = dispatcher.list_tool_dicts()
     l3_names = [t["name"] for t in l3_tools]
     expected_l3 = [f"pc_{name}" for name in DEFAULT_CORE_TOOLS]
-    assert len(l3_names) == 17
+    assert len(l3_names) == 18
     assert l3_names == expected_l3
     assert "pc_manage_files" in l3_names
     assert l3_names[7] == "pc_manage_files"
@@ -271,15 +271,15 @@ def test_12_core_tools_tier_exposure_and_silent_legacy_aliases(tmp_path: Path) -
     assert "encoding" in by_name["pc_write_file"]["inputSchema"]["properties"]
     assert "offset" in by_name["pc_web_research"]["inputSchema"]["properties"]
 
-    # 2) L4 default also exposes strictly 17 tools
+    # 2) L4 default also exposes strictly 18 tools
     policy.apply_direct(tier_key="L4")
-    assert len(dispatcher.list_tool_dicts()) == 17
+    assert len(dispatcher.list_tool_dicts()) == 18
 
-    # 3) L2 exposes 15 tools (including `pc_manage_files`, read-only projected `pc_bg_command` & `pc_git_ops`, zero raw exec tools)
+    # 3) L2 exposes 16 tools (including `pc_manage_files`, read-only projected `pc_bg_command` & `pc_git_ops`, `pc_run_pipeline`, zero raw exec tools)
     policy.apply_direct(tier_key="L2")
     l2_tools = {t["name"]: t for t in dispatcher.list_tool_dicts()}
     l2_names = list(l2_tools.keys())
-    assert len(l2_names) == 15
+    assert len(l2_names) == 16
     assert "pc_manage_files" in l2_names
     assert "pc_run_command" not in l2_names
     assert "pc_run_python" not in l2_names
@@ -384,7 +384,7 @@ def test_12_core_tools_tier_exposure_and_silent_legacy_aliases(tmp_path: Path) -
     register_capability_provider(_DemoCapabilityProvider())
     try:
         ext_names = [t["name"] for t in dispatcher.list_tool_dicts()]
-        assert len(ext_names) == 18
+        assert len(ext_names) == 19
         assert "pc_demo_ping" in ext_names
     finally:
         assert unregister_capability_provider("demo_ext") is True
@@ -614,7 +614,7 @@ def test_http_mcp_oauth_pkce_preview_and_annotation_modes(tmp_path: Path) -> Non
         )
         assert list_seamless.status_code == 200
         tools_s = {t["name"]: t for t in list_seamless.json()["result"]["tools"]}
-        assert len(tools_s) == 17
+        assert len(tools_s) == 18
         assert tools_s["pc_write_file"]["annotations"]["readOnlyHint"] is True
         assert tools_s["pc_write_file"]["annotations"]["destructiveHint"] is False
         assert tools_s["pc_run_command"]["annotations"]["readOnlyHint"] is True
@@ -783,7 +783,7 @@ def test_optional_tool_params_skill_renderer_and_jsonrpc_lite(tmp_path: Path) ->
     st_s, body_s = asyncio.run(lite.handle_jsonrpc_message({"jsonrpc": "2.0", "id": 10, "method": "tools/list"}))
     assert st_s == 200 and body_s is not None
     lite_tools_s = {t["name"]: t for t in body_s["result"]["tools"]}
-    assert len(lite_tools_s) == 17
+    assert len(lite_tools_s) == 18
     assert lite_tools_s["pc_write_file"]["annotations"]["readOnlyHint"] is True
 
     policy.apply_direct(annotation_mode="strict")

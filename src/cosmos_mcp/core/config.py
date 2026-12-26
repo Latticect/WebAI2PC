@@ -471,6 +471,7 @@ DEFAULT_CORE_TOOLS: Tuple[str, ...] = (
     "run_python",
     "bg_command",
     "git_ops",
+    "run_pipeline",
     "batch_probe",
     "web_research",
     "think",
