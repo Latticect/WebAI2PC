@@ -2695,7 +2695,7 @@ def _extract_primary_raw_target(args: Dict[str, Any]) -> str:
                 ep = ed.get("path") or ed.get("file_path")
                 if isinstance(ep, str) and ep.strip():
                     return ep.strip()
-    for lk in ("paths", "files"):
+    for lk in ("paths", "files", "items"):
         arr_v = args.get(lk)
         if isinstance(arr_v, (list, tuple)):
             for el in arr_v:
@@ -2705,6 +2705,13 @@ def _extract_primary_raw_target(args: Dict[str, Any]) -> str:
                     ep2 = el.get("path") or el.get("file_path")
                     if isinstance(ep2, str) and ep2.strip():
                         return ep2.strip()
+    cmds_v = args.get("commands")
+    if isinstance(cmds_v, (list, tuple)):
+        for cel in cmds_v:
+            if isinstance(cel, dict):
+                cp = cel.get("cwd") or cel.get("workdir")
+                if isinstance(cp, str) and cp.strip():
+                    return cp.strip()
     return ""
 
 
@@ -3370,11 +3377,59 @@ class SessionSidebandTracker(ExecutionHook):
                     }
         if ctx.base_name != "write_file":
             return None
+        prefix, exposed, profile = self._active_policy_snapshot(ctx)
+        session_key = self._resolve_ctx_session_key(ctx)
+        _strict_shrink_guard, strict_unread_guard = self._resolve_strict_write_guards()
+
+        batch_files = ctx.arguments.get("files")
+        if isinstance(batch_files, list) and batch_files:
+            default_mode = str(ctx.arguments.get("mode") or "overwrite").strip().lower()
+            default_disallow = bool(ctx.arguments.get("_legacy_disallow_overwrite", False)) or (ctx.arguments.get("overwrite") is False)
+            default_allow_shrink = bool(ctx.arguments.get("allow_shrink", False))
+            default_overwrite_unread = bool(ctx.arguments.get("overwrite_unread", False))
+            for bf in batch_files:
+                if not isinstance(bf, dict):
+                    continue
+                b_raw_path = str(bf.get("path") or bf.get("file_path") or "").strip()
+                if not b_raw_path:
+                    continue
+                b_target: Optional[Path] = None
+                if self._guard is not None:
+                    try:
+                        b_target = self._guard.normalize_target_path(b_raw_path)
+                    except Exception:
+                        b_target = None
+                if b_target is None:
+                    b_target = Path(b_raw_path).expanduser().resolve()
+                if not (b_target.exists() and b_target.is_file()):
+                    continue
+                b_mode = str(bf.get("mode") or default_mode).strip().lower()
+                b_disallow = default_disallow or (bf.get("overwrite") is False)
+                b_allow_shrink = bool(bf.get("allow_shrink") if bf.get("allow_shrink") is not None else default_allow_shrink)
+                b_ov_unread = bool(bf.get("overwrite_unread") if bf.get("overwrite_unread") is not None else default_overwrite_unread)
+                b_exp_sha = str(bf.get("expected_sha256") or "")
+                b_chk = self.check_write_guards(
+                    session_key=session_key,
+                    caller=ctx.caller,
+                    path_str=str(b_target),
+                    existed_before=True,
+                    mode=b_mode,
+                    overwrite=(not b_disallow),
+                    allow_shrink=b_allow_shrink,
+                    overwrite_unread=b_ov_unread,
+                    strict_unread_guard=strict_unread_guard,
+                    expected_sha256=b_exp_sha,
+                    prefix=prefix,
+                    exposed_tools=exposed,
+                    toolset_profile=profile,
+                )
+                if b_chk is not None:
+                    return b_chk
+            return None
+
         raw_path = str(ctx.arguments.get("path") or "").strip()
         if not raw_path:
             return None
-        prefix, exposed, profile = self._active_policy_snapshot(ctx)
-        session_key = self._resolve_ctx_session_key(ctx)
 
         target_p: Optional[Path] = None
         if self._guard is not None:
@@ -3393,7 +3448,6 @@ class SessionSidebandTracker(ExecutionHook):
         disallow_ov = bool(ctx.arguments.get("_legacy_disallow_overwrite", False)) or (ctx.arguments.get("overwrite") is False)
         allow_shrink = bool(ctx.arguments.get("allow_shrink", False))
         overwrite_unread = bool(ctx.arguments.get("overwrite_unread", False))
-        _strict_shrink_guard, strict_unread_guard = self._resolve_strict_write_guards()
         expected_sha = str(ctx.arguments.get("expected_sha256") or "")
 
         return self.check_write_guards(
@@ -3674,8 +3728,13 @@ class SessionSidebandTracker(ExecutionHook):
                     prev_warn = str(enriched.get("warning") or "").strip()
                     enriched["warning"] = f"{prev_warn} {unread_msg}".strip() if prev_warn else unread_msg
 
-            if base in READ_TRACKING_TOOLS and resolved_path:
-                self.record_read(session_key, ctx.caller, resolved_path)
+            if base in READ_TRACKING_TOOLS:
+                if enriched.get("batch") and isinstance(enriched.get("results"), list):
+                    for r_rd in enriched["results"]:
+                        if isinstance(r_rd, dict) and r_rd.get("ok") and r_rd.get("path"):
+                            self.record_read(session_key, ctx.caller, str(r_rd["path"]))
+                elif resolved_path:
+                    self.record_read(session_key, ctx.caller, resolved_path)
             elif base in WRITE_MUTATION_TOOLS and not enriched.get("dry_run") and enriched.get("action") not in ("list", "mkdir") and act_arg != "mkdir":
                 if isinstance(enriched.get("changes"), list):
                     for ch in enriched["changes"]:
@@ -3693,7 +3752,7 @@ class SessionSidebandTracker(ExecutionHook):
                             )
                 elif isinstance(enriched.get("results"), list):
                     for r_it in enriched["results"]:
-                        if isinstance(r_it, dict) and r_it.get("path"):
+                        if isinstance(r_it, dict) and r_it.get("ok", True) and r_it.get("path"):
                             p_it = str(r_it["path"])
                             is_code_it = _is_code_file_requiring_verification(p_it)
                             touched_code_file = touched_code_file or is_code_it
@@ -3717,9 +3776,21 @@ class SessionSidebandTracker(ExecutionHook):
                         str(enriched.get("sha256") or ""),
                         mark_verification_dirty=is_code_p,
                     )
-            elif base == "run_command" and int(enriched.get("exit_code", 0) or 0) == 0:
-                if is_verification_command(str(ctx.arguments.get("command") or "")):
+                if base == "edit_file" and enriched.get("verify_passed") and is_verification_command(
+                    str(ctx.arguments.get("verify_command") or "")
+                ):
                     self.record_test_pass(session_key, ctx.caller)
+            elif base == "run_command":
+                if enriched.get("batch") and enriched.get("all_passed") and isinstance(enriched.get("results"), list):
+                    if any(
+                        is_verification_command(str(r_cmd.get("command") or ""))
+                        for r_cmd in enriched["results"]
+                        if isinstance(r_cmd, dict)
+                    ):
+                        self.record_test_pass(session_key, ctx.caller)
+                elif int(enriched.get("exit_code", 0) or 0) == 0:
+                    if is_verification_command(str(ctx.arguments.get("command") or "")):
+                        self.record_test_pass(session_key, ctx.caller)
             elif base == "run_python" and int(enriched.get("exit_code", 0) or 0) == 0:
                 code_s = str(ctx.arguments.get("code") or "")
                 if "pytest" in code_s or "unittest" in code_s or "assert " in code_s:

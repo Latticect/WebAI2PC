@@ -3337,6 +3337,8 @@ class ProcessManager:
         max_ttl_seconds: int = DEFAULT_BG_MAX_TTL_SECONDS,
         python_path: str = "",
         *,
+        job_ids: Optional[Sequence[str]] = None,
+        wait_mode: str = "all",
         venv: str = "",
         conda_env: str = "",
         policy: Optional[Any] = None,
@@ -3605,6 +3607,132 @@ class ProcessManager:
             return {"ok": True, "action": "list", "count": len(items), "jobs": items}
 
         if act in ("status", "wait", "kill"):
+            if act in ("status", "wait") and job_ids:
+                raw_jids: List[str] = []
+                for raw_item in job_ids:
+                    s_id = str(raw_item or "").strip()
+                    if s_id and s_id not in raw_jids:
+                        raw_jids.append(s_id)
+                if not raw_jids:
+                    return {"ok": False, "batch": True, "action": act, "error": f"job_ids must be non-empty when action='{act}'"}
+                if len(raw_jids) > MAX_BG_JOBS:
+                    return {
+                        "ok": False,
+                        "batch": True,
+                        "action": act,
+                        "error": f"Too many job_ids ({len(raw_jids)}); maximum allowed is {MAX_BG_JOBS}.",
+                    }
+                eff_wait_mode = str(wait_mode or "all").strip().lower()
+                if eff_wait_mode not in ("any", "all"):
+                    return {
+                        "ok": False,
+                        "batch": True,
+                        "action": act,
+                        "error": f"Invalid wait_mode `{wait_mode}`; expected 'any' or 'all'.",
+                    }
+
+                resolved_pairs: List[Tuple[str, Optional[str], Optional[str]]] = []
+                valid_jids: List[str] = []
+                for raw_j in raw_jids:
+                    res_j = self._resolve_job_id(raw_j)
+                    if not res_j:
+                        resolved_pairs.append((raw_j, None, "No background jobs found for job_id='latest'."))
+                        continue
+                    rec_j = self._refresh_job_record(res_j)
+                    if rec_j is None:
+                        resolved_pairs.append((raw_j, None, f"Unknown job_id: '{res_j}'"))
+                        continue
+                    resolved_pairs.append((raw_j, res_j, None))
+                    if res_j not in valid_jids:
+                        valid_jids.append(res_j)
+
+                waited_s = 0.0
+                eff_wait = float(wait_seconds if wait_seconds else (15.0 if act == "wait" else 0.0))
+                if valid_jids and (act == "wait" or eff_wait > 0.0):
+                    cap_w = max(0.05, min(eff_wait, MAX_SYNC_WAIT_CAP_SEC))
+                    t0 = time.monotonic()
+                    deadline = t0 + cap_w
+                    while True:
+                        states = []
+                        for vj in valid_jids:
+                            r_cur = self._refresh_job_record(vj)
+                            states.append(r_cur is not None and r_cur.get("exit_code") is not None)
+                        if eff_wait_mode == "any" and any(states):
+                            break
+                        if eff_wait_mode == "all" and all(states):
+                            break
+                        rem_t = deadline - time.monotonic()
+                        if rem_t <= 0:
+                            break
+                        time.sleep(min(0.08, max(0.01, rem_t)))
+                    waited_s = round(time.monotonic() - t0, 3)
+
+                job_results: List[Dict[str, Any]] = []
+                completed_count = 0
+                running_count = 0
+                unknown_count = 0
+                for raw_j, res_j, err_j in resolved_pairs:
+                    if err_j is not None or res_j is None:
+                        unknown_count += 1
+                        job_results.append({"ok": False, "job_id": raw_j, "error": err_j or f"Unknown job_id: '{raw_j}'"})
+                        continue
+                    rec_f = self._refresh_job_record(res_j)
+                    if rec_f is None:
+                        unknown_count += 1
+                        job_results.append({"ok": False, "job_id": res_j, "error": f"Unknown job_id: '{res_j}'"})
+                        continue
+                    running_f = rec_f.get("exit_code") is None
+                    if running_f:
+                        running_count += 1
+                    else:
+                        completed_count += 1
+                    end_ref_f = float(rec_f.get("ended_at") or time.time())
+                    elapsed_f = round(max(0.0, end_ref_f - float(rec_f.get("started_at") or end_ref_f)), 2)
+                    tail_txt_f, tail_bytes_f = self._read_combined_job_tail(rec_f, tail_lines=tail_lines)
+                    job_results.append(
+                        {
+                            "ok": True,
+                            "job_id": res_j,
+                            "pid": rec_f.get("pid"),
+                            "running": running_f,
+                            "status": "running" if running_f else ("completed" if rec_f.get("exit_code") == 0 else "finished"),
+                            "exit_code": rec_f.get("exit_code"),
+                            "timed_out": bool(rec_f.get("timed_out")),
+                            "pid_reused": bool(rec_f.get("pid_reused")),
+                            "elapsed_sec": elapsed_f,
+                            "cwd": rec_f.get("cwd"),
+                            "command": rec_f.get("command"),
+                            "log_path": str(rec_f.get("log_path") or ""),
+                            "max_ttl_seconds": rec_f.get("max_ttl_seconds"),
+                            "log_tail": tail_txt_f,
+                            "tail_bytes_read": tail_bytes_f,
+                        }
+                    )
+
+                timed_out_waiting = (
+                    (completed_count == 0 and running_count > 0)
+                    if eff_wait_mode == "any"
+                    else (running_count > 0)
+                )
+                batch_out: Dict[str, Any] = {
+                    "ok": len(valid_jids) > 0,
+                    "batch": True,
+                    "action": act,
+                    "wait_mode": eff_wait_mode,
+                    "count": len(job_results),
+                    "completed_count": completed_count,
+                    "running_count": running_count,
+                    "unknown_count": unknown_count,
+                    "all_done": running_count == 0 and unknown_count == 0 and len(valid_jids) > 0,
+                    "any_done": completed_count > 0,
+                    "jobs": job_results,
+                    "results": job_results,
+                }
+                if act == "wait" or eff_wait > 0.0:
+                    batch_out["waited_seconds"] = waited_s
+                    batch_out["timed_out_waiting"] = timed_out_waiting
+                return batch_out
+
             raw_jid = (job_id or "").strip()
             if not raw_jid:
                 return {"ok": False, "action": act, "error": f"job_id is required when action='{act}'"}
@@ -4071,6 +4199,8 @@ def manage_bg_command(
     max_ttl_seconds: int = DEFAULT_BG_MAX_TTL_SECONDS,
     python_path: str = "",
     *,
+    job_ids: Optional[Sequence[str]] = None,
+    wait_mode: str = "all",
     venv: str = "",
     conda_env: str = "",
     policy: Optional[Any] = None,
@@ -4085,6 +4215,8 @@ def manage_bg_command(
         wait_seconds=wait_seconds,
         max_ttl_seconds=max_ttl_seconds,
         python_path=python_path,
+        job_ids=job_ids,
+        wait_mode=wait_mode,
         venv=venv,
         conda_env=conda_env,
         policy=policy,
