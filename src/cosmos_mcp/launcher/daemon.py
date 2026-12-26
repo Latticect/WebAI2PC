@@ -1807,6 +1807,15 @@ def stop_daemon(
     return res_out
 
 
+def _normalize_bind_host(raw: str) -> str:
+    clean = str(raw or "").strip().lower()
+    if not clean or clean in ("127.0.0.1", "localhost"):
+        return "127.0.0.1"
+    if clean == "0.0.0.0":
+        return "0.0.0.0"
+    raise ValueError(f"Unsupported bind host `{raw}` (expected '127.0.0.1' or '0.0.0.0').")
+
+
 class StandaloneSupervisorLoop:
     """Long-lived resident supervisor holding `SleepInhibitor`, managing 3 gateway slots, tray & server self-healing."""
 
@@ -1815,6 +1824,7 @@ class StandaloneSupervisorLoop:
         *,
         state_root: Path,
         runtime_python: str | Path,
+        host: str = "",
         port: int = 8096,
         mode: str = "",
         prefix: str = "pc",
@@ -1833,6 +1843,7 @@ class StandaloneSupervisorLoop:
         self.state_root = Path(state_root).expanduser().resolve()
         _apply_safe_state_proxy_env(self.state_root, os.environ)
         self.runtime_python = str(runtime_python)
+        self.host = _normalize_bind_host(host or os.environ.get("COSMOS_BIND_HOST") or "127.0.0.1")
         self.port = int(port)
         self.prefix = _norm_prefix(prefix)
         self.autostart_boot = bool(autostart_boot)
@@ -4952,7 +4963,7 @@ class StandaloneSupervisorLoop:
             "--state-dir",
             str(self.state_root),
             "--host",
-            "127.0.0.1",
+            self.host,
             "--port",
             str(self.port),
             "--prefix",
@@ -5340,6 +5351,7 @@ def _cli_entry() -> int:
     parser = argparse.ArgumentParser(description="Cosmos MCP Resident Daemon Supervisor")
     parser.add_argument("--state-dir", required=True)
     parser.add_argument("--runtime-python", required=True)
+    parser.add_argument("--host", default="")
     parser.add_argument("--port", type=int, default=8096)
     parser.add_argument("--mode", default="")
     parser.add_argument("--prefix", default="pc")
@@ -5379,6 +5391,7 @@ def _cli_entry() -> int:
     sup = StandaloneSupervisorLoop(
         state_root=Path(args.state_dir),
         runtime_python=args.runtime_python,
+        host=args.host,
         port=args.port,
         mode=args.mode,
         prefix=args.prefix,

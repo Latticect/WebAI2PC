@@ -1,0 +1,73 @@
+services:
+  webai2pc:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        INSTALL_EXTRAS: "${INSTALL_EXTRAS:-docs}"
+        INSTALL_CHROMIUM: "${INSTALL_CHROMIUM:-0}"
+    image: webai2pc:local
+    container_name: webai2pc
+    init: true
+    user: "1000:1000"
+    ports:
+      - "127.0.0.1:${COSMOS_PORT:-8096}:8096"
+    volumes:
+      - "${COSMOS_HOST_WORKSPACE:-./workspace}:/workspace:rw"
+      - "cosmos_state:/state"
+    environment:
+      COSMOS_MCP_WORKSPACE: "/workspace"
+      COSMOS_MCP_STATE_DIR: "/state"
+      LOCALPC_MCP_STATE_DIR: "/state"
+      COSMOS_BIND_HOST: "0.0.0.0"
+      COSMOS_PORT: "8096"
+      COSMOS_TUNNEL_MODE: "${COSMOS_TUNNEL_MODE:-openssh}"
+      LOCALPC_PERMISSION_TIER: "${LOCALPC_PERMISSION_TIER:-L3}"
+      COSMOS_PREFIX: "${COSMOS_PREFIX:-pc}"
+      COSMOS_TOOL_PREFIX: "${COSMOS_TOOL_PREFIX:-pc}"
+      COSMOS_MCP_ENABLED_PACKS: "${COSMOS_MCP_ENABLED_PACKS:-}"
+      COSMOS_PUBLIC_URL: "${COSMOS_PUBLIC_URL:-}"
+      COSMOS_TUNNEL_TOKEN: "${COSMOS_TUNNEL_TOKEN:-}"
+      HTTP_PROXY: "${HTTP_PROXY:-}"
+      HTTPS_PROXY: "${HTTPS_PROXY:-}"
+      NO_PROXY: "${NO_PROXY:-127.0.0.1,localhost,::1}"
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - "ALL"
+    restart: unless-stopped
+
+  caddy:
+    profiles: ["caddy"]
+    image: caddy:2-alpine
+    container_name: webai2pc-caddy
+    depends_on:
+      webai2pc:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - "./docker/Caddyfile:/etc/caddy/Caddyfile:ro"
+      - "caddy_data:/data"
+      - "caddy_config:/config"
+    environment:
+      COSMOS_DOMAIN: "${COSMOS_DOMAIN:-mcp.example.com}"
+    restart: unless-stopped
+
+  cloudflared:
+    profiles: ["cloudflared"]
+    image: cloudflare/cloudflared:latest
+    container_name: webai2pc-cloudflared
+    depends_on:
+      webai2pc:
+        condition: service_healthy
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      TUNNEL_TOKEN: "${COSMOS_TUNNEL_TOKEN:-}"
+    restart: unless-stopped
+
+volumes:
+  cosmos_state:
+  caddy_data:
+  caddy_config:

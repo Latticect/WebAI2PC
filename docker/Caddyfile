@@ -1,0 +1,8 @@
+{$COSMOS_DOMAIN} {
+    @blocked_admin path /studio /studio/* /local-admin /local-admin/*
+    respond @blocked_admin "Forbidden" 403
+
+    reverse_proxy webai2pc:8096 {
+        flush_interval -1
+    }
+}

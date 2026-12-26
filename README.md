@@ -70,6 +70,32 @@
 
 > 就算只把仓库链接 `https://github.com/Latticect/WebAI2PC` 直接发给上述 Agent 说“帮我装这个”，它们打开首页也能直接定位到 [`docs/AI_SETUP_GUIDE.md`](docs/AI_SETUP_GUIDE.md)。
 
+### Docker Compose 容器化一键部署
+
+如果你想直接把整个项目（MCP 服务端 + 多路隧道守护进程 + `git`/`ripgrep`/`openssh-client` 工具链）运行在 Docker 容器中：
+
+```bash
+cp .env.example .env
+mkdir -p workspace
+docker compose up -d --build
+```
+
+常用运维命令：
+
+```bash
+# 查看当前 /mcp 地址、Studio 解锁口令与 6 位动态配对码
+docker compose exec webai2pc cosmos-mcp status --state-dir /state --json
+
+# 自有域名 Linux 服务器一键带 Caddy 自动 HTTPS 反向代理（阻断公网 /studio）
+docker compose --profile caddy up -d
+
+# 使用 Cloudflare Named Tunnel sidecar 部署
+docker compose --profile cloudflared up -d
+```
+
+- 按需启用受管浏览器：在 `.env` 中设置 `INSTALL_CHROMIUM=1`、`COSMOS_MCP_ENABLED_PACKS=browser` 后重新执行 `docker compose up -d --build`。
+- 按需启用 `mcp_hub` 聚合扩展包：在 `.env` 中追加 `mcp_hub` 并在容器状态卷 `/state/config/mcp_servers.json` 中写入本地外部 stdio MCP Server 配置。
+
 ## 支持宿主与官方连接器资格说明
 
 以下要求严格对齐 Google 与 OpenAI 最新官方自定义 MCP 文档（完整系统、工具与 6 矩阵 CI 实测表请查阅 **[`COMPATIBILITY.md`](COMPATIBILITY.md)**）：
