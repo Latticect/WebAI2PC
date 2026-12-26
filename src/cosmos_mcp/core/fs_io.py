@@ -1398,6 +1398,7 @@ def write_file(
         "mode": eff_mode,
         "encoding": prep_res["encoding"],
         "existed_before": existed_before,
+        "snapshot_skipped": bool(commit.get("snapshot_skipped", False)),
         "bom_preserved": prep_res["bom_preserved"],
         "chunk_bytes": prep_res["chunk_bytes"],
         "final_bytes": commit["final_bytes"],

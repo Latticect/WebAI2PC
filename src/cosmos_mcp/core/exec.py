@@ -92,7 +92,7 @@ def enrich_bg_dual_keys(payload: Dict[str, Any]) -> Dict[str, Any]:
     if lp is not None:
         out["log_path"] = str(lp)
         out["log_file"] = str(lp)
-    elif out.get("job_id") or out.get("action") in ("start", "status", "wait", "kill"):
+    elif out.get("job_id") or out.get("action") in ("start", "send_input", "status", "wait", "kill"):
         out.setdefault("log_path", "")
         out.setdefault("log_file", "")
 
@@ -100,7 +100,7 @@ def enrich_bg_dual_keys(payload: Dict[str, Any]) -> Dict[str, Any]:
     if tl is not None:
         out["log_tail"] = str(tl)
         out["tail"] = str(tl)
-    elif out.get("job_id") or out.get("action") in ("start", "status", "wait", "kill"):
+    elif out.get("job_id") or out.get("action") in ("start", "send_input", "status", "wait", "kill"):
         out.setdefault("log_tail", "")
         out.setdefault("tail", "")
 
@@ -457,6 +457,16 @@ def bg_command(
     *,
     job_ids: Optional[Sequence[str]] = None,
     wait_mode: str = "all",
+    interactive: bool = False,
+    use_pty: bool = False,
+    input: str = "",
+    append_newline: bool = True,
+    eof: bool = False,
+    interrupt: bool = False,
+    cursor: Optional[int] = None,
+    wait_for_pattern: str = "",
+    idle_ms: int = 0,
+    strip_ansi: bool = True,
     venv: str = "",
     conda_env: str = "",
     policy: Optional[Any] = None,
@@ -465,8 +475,9 @@ def bg_command(
     guard: Optional[WorkspaceGuard] = None,
 ) -> Dict[str, Any]:
     """
-    Manage detached background jobs (`start|status|wait|list|kill`).
-    Supports `job_id='latest'`, multi-job `job_ids` + `wait_mode='any'|'all'`, `max_ttl_seconds=14400`,
+    Manage detached background jobs (`start|send_input|status|wait|list|kill`).
+    Supports `job_id='latest'`, multi-job `job_ids` + `wait_mode='any'|'all'`, interactive stdin sessions
+    (`interactive=True`, `action='send_input'`, `cursor`, `wait_for_pattern`, `idle_ms`), `max_ttl_seconds=14400`,
     `python_path` (`venv`/`conda_env`), and returns both `log_path`/`log_file` and `tail`/`log_tail` dual keys.
     """
     g = _default_guard(guard, proc_mgr)
@@ -494,17 +505,32 @@ def bg_command(
     else:
         work_dir = pm.resolve_effective_cwd("")
 
+    eff_wait_seconds = (
+        float(wait_seconds or 0.0)
+        if eff_act == "send_input"
+        else max(0.0, float(wait_seconds or 0.0))
+    )
     raw_res = pm.manage_bg_command(
         action=eff_act,
         command=command,
         cwd=work_dir,
         job_id=job_id,
         tail_lines=int(tail_lines or 80),
-        wait_seconds=max(0.0, float(wait_seconds or 0.0)),
+        wait_seconds=eff_wait_seconds,
         max_ttl_seconds=eff_ttl,
         python_path=python_path,
         job_ids=job_ids,
         wait_mode=wait_mode,
+        interactive=bool(interactive),
+        use_pty=bool(use_pty),
+        input_text=input,
+        append_newline=bool(append_newline),
+        eof=bool(eof),
+        interrupt=bool(interrupt),
+        cursor=cursor,
+        wait_for_pattern=wait_for_pattern,
+        idle_ms=int(idle_ms or 0),
+        strip_ansi=bool(strip_ansi),
         venv=venv,
         conda_env=conda_env,
         policy=eff_pol,
