@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 import sys
 from typing import Tuple
@@ -303,6 +304,30 @@ def test_pipeline_security_guardrails_recursion_l1_readonly_scopes_and_session_l
         assert blk_sh["ok"] is False
         assert blk_sh["steps"][0]["result"].get("error_code") == ERR_SESSION_SHELL_DISABLED
 
+        # 5b) Attempting to spoof another session_id/caller inside a step is blocked
+        blk_spoof, _ = asyncio.run(
+            disp.call_tool_raw(
+                "pc_run_pipeline",
+                {
+                    "session_id": "s_pipe_ns",
+                    "steps": [
+                        {
+                            "id": "sp",
+                            "tool": "run_command",
+                            "args": {
+                                "session_id": "s_other_unlocked",
+                                "caller": "s_other_unlocked",
+                                "command": "echo escaped",
+                            },
+                        }
+                    ],
+                },
+            )
+        )
+        assert blk_spoof["ok"] is False
+        assert blk_spoof["steps"][0]["result"].get("error_code") == "ERR_PIPELINE_SESSION_SPOOF_BLOCKED"
+        assert blk_spoof["steps"][0]["result"].get("blocked_by_guardrail") is True
+
     # 6) Missing & dunder template references blocked
     r_miss, _ = asyncio.run(
         disp.call_tool_raw(
@@ -349,3 +374,4 @@ def test_pipeline_return_intermediate_false_and_budget_truncation(tmp_path: Path
     assert res["steps"][0]["result"].get("omitted") is True
     assert res["truncated"] is True
     assert res["total_returned_chars"] <= 2600
+    assert len(json.dumps(res, ensure_ascii=False)) <= 3200

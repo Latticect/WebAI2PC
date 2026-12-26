@@ -703,8 +703,7 @@ def build_core_tools(
                 self._tokens[cid] = (t_ro, t_ctx)
             return None
 
-        def after_call(self, ctx: Any, result: Any, error: Optional[BaseException], duration_ms: float) -> Any:
-            _ = (error, duration_ms)
+        def _reset_tokens(self, ctx: Any) -> None:
             cid = str(getattr(ctx, "call_id", "") or "")
             toks = self._tokens.pop(cid, None) if cid else None
             if toks is not None:
@@ -715,6 +714,13 @@ def build_core_tools(
             else:
                 status_ro_var.set(False)
                 _READONLY_CALL_CTX.set(False)
+
+        def cleanup_on_short_circuit(self, ctx: Any) -> None:
+            self._reset_tokens(ctx)
+
+        def after_call(self, ctx: Any, result: Any, error: Optional[BaseException], duration_ms: float) -> Any:
+            _ = (error, duration_ms)
+            self._reset_tokens(ctx)
             return result
 
     status_ro_hook = _GetStatusReadonlyContextHook()
@@ -1963,9 +1969,36 @@ def build_core_tools(
                     continue
 
                 call_args = dict(resolved_args) if isinstance(resolved_args, dict) else {}
-                if eff_sid and "session_id" not in call_args:
+                step_sid = str(call_args.get("session_id") or "").strip()
+                step_caller = str(call_args.get("caller") or "").strip()
+                if (eff_sid and step_sid and step_sid != eff_sid) or (
+                    eff_caller and step_caller and step_caller != eff_caller
+                ):
+                    spoof_err = {
+                        "ok": False,
+                        "blocked_by_guardrail": True,
+                        "error_code": "ERR_PIPELINE_SESSION_SPOOF_BLOCKED",
+                        "error": "Pipeline step cannot override outer `session_id` or `caller` identity.",
+                    }
+                    step_outputs[sid] = {"ok": False, "skipped": False, "tool": raw_tool, "json": spoof_err}
+                    step_records.append(
+                        {
+                            "id": sid,
+                            "index": s_idx,
+                            "tool": raw_tool,
+                            "ok": False,
+                            "skipped": False,
+                            "duration_ms": 0,
+                            "result": spoof_err,
+                        }
+                    )
+                    if on_err == "stop":
+                        aborted = True
+                        failed_step_id = sid
+                    continue
+                if eff_sid:
                     call_args["session_id"] = eff_sid
-                if eff_caller and "caller" not in call_args:
+                if eff_caller:
                     call_args["caller"] = eff_caller
 
                 rem_s = max(0.1, deadline - time.monotonic())

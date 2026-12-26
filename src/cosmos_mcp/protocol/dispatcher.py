@@ -2959,9 +2959,16 @@ class KernelDispatcher:
             hooks = list(self._hooks)
 
         with compat_session_confinement_scope(active_profile, guard=guard_obj):
+            ran_hooks: List[ExecutionHook] = []
             for hk in hooks:
+                ran_hooks.append(hk)
                 short_circuit = hk.before_call(ctx)
                 if short_circuit is not None:
+                    for prev_hk in reversed(ran_hooks):
+                        cleanup_fn = getattr(prev_hk, "cleanup_on_short_circuit", None)
+                        if callable(cleanup_fn):
+                            with contextlib.suppress(Exception):
+                                cleanup_fn(ctx)
                     out_sc = self.rewrite_prefix_in_payload(short_circuit)
                     if notice is not None and isinstance(out_sc, dict):
                         out_sc = {"_policy_change_notice": notice, **out_sc}

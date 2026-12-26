@@ -382,19 +382,23 @@ def apply_pipeline_output_budget(
                 }
 
     total_chars = len(json.dumps(out, ensure_ascii=False))
+    if last_exec_idx >= 0:
+        total_chars += len(json.dumps(out[last_exec_idx].get("result"), ensure_ascii=False))
     truncated = False
     if total_chars > eff_budget and last_exec_idx >= 0:
         truncated = True
         exec_indices = [i for i, r in enumerate(out) if not r.get("skipped") and "result" in r]
-        # Give final step up to 60% of the budget when multiple steps exist
+        # Account for the final step's result appearing both in `steps` and top-level `final_result`
         if len(exec_indices) == 1:
-            per_step = {exec_indices[0]: max(400, eff_budget - 200)}
+            per_step = {exec_indices[0]: max(320, int((eff_budget - 240) / 2))}
         else:
-            final_cap = max(600, int(eff_budget * 0.6))
-            other_budget = max(400, eff_budget - final_cap - 120 * len(out))
-            other_share = max(240, other_budget // max(1, len(exec_indices) - 1))
+            final_cap = max(360, int(eff_budget * 0.38))
+            other_budget = max(300, eff_budget - (2 * final_cap) - 140 * len(out))
+            other_share = max(180, other_budget // max(1, len(exec_indices) - 1))
             per_step = {i: (final_cap if i == last_exec_idx else other_share) for i in exec_indices}
         for i in exec_indices:
             out[i]["result"] = _shrink_payload_to_cap(out[i]["result"], per_step[i])
-        total_chars = len(json.dumps(out, ensure_ascii=False))
+        total_chars = len(json.dumps(out, ensure_ascii=False)) + len(
+            json.dumps(out[last_exec_idx].get("result"), ensure_ascii=False)
+        )
     return out, total_chars, truncated
