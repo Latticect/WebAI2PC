@@ -25,6 +25,7 @@ from cosmos_mcp.core import (
     code as ast_intel,
     exec as exec_ops,
     fs as file_ops,
+    git_ops as git_core_ops,
     memory as workspace_memory,
     patch as patch_ops,
     search_nav,
@@ -1659,6 +1660,101 @@ def build_core_tools(
             bg_kw["max_ttl_seconds"] = int(max_ttl_seconds)
         return await asyncio.to_thread(exec_ops.bg_command, **_filter_accepted_kwargs(exec_ops.bg_command, bg_kw))
 
+    async def _h_git_ops(
+        action: str = "status",
+        cwd: str = "",
+        paths: Any = None,
+        staged: bool = False,
+        base_ref: str = "",
+        target_ref: str = "",
+        context_lines: int = 3,
+        max_chars: int = 24000,
+        limit: int = 20,
+        ref: str = "",
+        author: str = "",
+        grep: str = "",
+        since: str = "",
+        all: bool = False,
+        message: str = "",
+        amend: bool = False,
+        allow_empty: bool = False,
+        remote: str = "origin",
+        branch: str = "",
+        new_name: str = "",
+        create: bool = False,
+        start_point: str = "",
+        set_upstream: bool = False,
+        force_with_lease: bool = False,
+        force: bool = False,
+        confirm_protected: bool = False,
+        ff_only: bool = True,
+        rebase: bool = False,
+        stash_action: str = "push",
+        stash_ref: str = "",
+        include_untracked: bool = False,
+        branch_action: str = "list",
+        timeout_seconds: float = 0.0,
+        caller: str = "",
+    ) -> Dict[str, Any]:
+        pol = _effective_policy()
+        cur_tier = normalize_tier(str(pol.get("tier") or g.tier))
+        eff_act = (action or "status").strip().lower()
+        is_ro_endpoint = bool(status_ro_var.get())
+        try:
+            from cosmos_mcp.protocol.transport import _REQUEST_TRANSPORT_CTX
+
+            if _REQUEST_TRANSPORT_CTX in contextvars.copy_context():
+                req_ctx = _REQUEST_TRANSPORT_CTX.get()
+                if bool(getattr(req_ctx, "readonly_only", False)):
+                    is_ro_endpoint = True
+        except Exception:
+            pass
+        if (is_ro_endpoint or cur_tier in ("L1", "L2")) and eff_act not in git_core_ops.GIT_READONLY_ACTIONS:
+            blk = _readonly_tier_block("git_ops", eff_act, cur_tier, git_core_ops.GIT_READONLY_ACTIONS)
+            if is_ro_endpoint:
+                blk["blocked_by_readonly_endpoint"] = True
+            return blk
+        res = await asyncio.to_thread(
+            git_core_ops.run_git_ops,
+            action=eff_act,
+            cwd=cwd,
+            paths=paths,
+            staged=bool(staged),
+            base_ref=base_ref,
+            target_ref=target_ref,
+            context_lines=context_lines,
+            max_chars=max_chars,
+            limit=limit,
+            ref=ref,
+            author=author,
+            grep=grep,
+            since=since,
+            all=bool(all),
+            message=message,
+            amend=bool(amend),
+            allow_empty=bool(allow_empty),
+            remote=remote,
+            branch=branch,
+            new_name=new_name,
+            create=bool(create),
+            start_point=start_point,
+            set_upstream=bool(set_upstream),
+            force_with_lease=bool(force_with_lease),
+            force=bool(force),
+            confirm_protected=bool(confirm_protected),
+            ff_only=bool(ff_only),
+            rebase=bool(rebase),
+            stash_action=stash_action,
+            stash_ref=stash_ref,
+            include_untracked=bool(include_untracked),
+            branch_action=branch_action,
+            timeout_seconds=timeout_seconds,
+            guard=g,
+        )
+        if isinstance(res, dict) and res.get("ok") and eff_act in git_core_ops.GIT_WRITE_ACTIONS:
+            _log_edit_activity("git_ops", str(res.get("repo_root") or cwd), f"git_ops:{eff_act}", caller)
+        return res
+
     async def _h_batch_probe(
         code: str = "",
         cwd: str = ".",
@@ -2442,6 +2538,69 @@ def build_core_tools(
             param_aliases={"cmd": "command", "workdir": "cwd", "python_exe": "python_path", "text": "input"},
             action_param="action",
             action_enum=("start", "send_input", "status", "wait", "list", "kill", "check_update", "self_update"),
+        ),
+        ToolSpec(
+            base_name="git_ops",
+            handler=_h_git_ops,
+            safety_band=SafetyBand.WORKSPACE_EXEC,
+            title="Structured Git Operations",
+            description=_ensure_first_sentence_no_internal_dots(
+                "Shell-free structured Git tool (`CREATE_NO_WINDOW`) with mixed permissions: read-only `status`/`diff`/`diff_stat`/`log` "
+                "in L1/L2 and `/mcp/readonly`, plus guarded `add`/`commit`/`push`/`pull`/`stash`/`checkout`/`branch` in L3/L4."
+            ),
+            input_schema=_obj_schema({
+                "action": _prop(
+                    "string",
+                    "status|diff|diff_stat|log|add|commit|push|pull|stash|checkout|branch",
+                    enum=list(git_core_ops.GIT_ALL_ACTIONS),
+                    default="status",
+                ),
+                "cwd": _prop("string", "Repository directory path", default=""),
+                "paths": _prop("array", "Optional file paths for diff/diff_stat/log/add/stash", items={"type": "string"}),
+                "staged": _prop("boolean", "Inspect staged changes (--cached) on diff/diff_stat", default=False),
+                "base_ref": _prop("string", "Optional base ref for diff/diff_stat", default=""),
+                "target_ref": _prop("string", "Optional target ref for diff/diff_stat", default=""),
+                "context_lines": _prop("integer", "Unified diff context lines (0..20)", default=3),
+                "max_chars": _prop("integer", "Max diff chars returned (1000..200000)", default=24000),
+                "limit": _prop("integer", "Max commits on action='log' (1..100)", default=20),
+                "ref": _prop("string", "Optional ref/branch for log or checkout", default=""),
+                "author": _prop("string", "Optional author filter for log", default=""),
+                "grep": _prop("string", "Optional message filter for log", default=""),
+                "since": _prop("string", "Optional date filter for log", default=""),
+                "all": _prop("boolean", "Stage all changes (`git add -A`) on action='add'", default=False),
+                "message": _prop("string", "Commit or stash message (verbatim via stdin)", default=""),
+                "amend": _prop("boolean", "Amend previous commit (blocked on protected branches)", default=False),
+                "allow_empty": _prop("boolean", "Allow empty commit on action='commit'", default=False),
+                "remote": _prop("string", "Git remote name (default 'origin')", default="origin"),
+                "branch": _prop("string", "Target branch name", default=""),
+                "new_name": _prop("string", "New branch name when branch_action='rename'", default=""),
+                "create": _prop("boolean", "Create and switch branch (`checkout -b`) on action='checkout'", default=False),
+                "start_point": _prop("string", "Optional start ref when creating a branch", default=""),
+                "set_upstream": _prop("boolean", "Pass `-u` on action='push'", default=False),
+                "force_with_lease": _prop("boolean", "Pass `--force-with-lease` on non-protected branch push", default=False),
+                "force": _prop("boolean", "Force flag (bare push --force, branch -D, checkout -f are blocked)", default=False),
+                "confirm_protected": _prop("boolean", "Explicitly confirm direct push to a protected branch", default=False),
+                "ff_only": _prop("boolean", "Pass `--ff-only` on action='pull'", default=True),
+                "rebase": _prop("boolean", "Pass `--rebase` on action='pull'", default=False),
+                "stash_action": _prop(
+                    "string",
+                    "push|list|pop|apply|show|drop|clear",
+                    enum=["push", "list", "pop", "apply", "show", "drop", "clear"],
+                    default="push",
+                ),
+                "stash_ref": _prop("string", "Optional stash entry ref like 'stash@{0}'", default=""),
+                "include_untracked": _prop("boolean", "Include untracked files (`-u`) on stash push", default=False),
+                "branch_action": _prop(
+                    "string",
+                    "list|create|rename|delete",
+                    enum=["list", "create", "rename", "delete"],
+                    default="list",
+                ),
+                "timeout_seconds": _prop("number", "Optional timeout override in seconds", default=0.0),
+            }),
+            param_aliases={"workdir": "cwd", "repo": "cwd", "msg": "message", "files": "paths"},
+            action_param="action",
+            action_enum=git_core_ops.GIT_ALL_ACTIONS,
         ),
         ToolSpec(
             base_name="batch_probe",

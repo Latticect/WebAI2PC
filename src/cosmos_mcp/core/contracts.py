@@ -182,6 +182,40 @@ DEFAULT_PROPERTY_DESCRIPTIONS: Dict[str, Dict[str, str]] = {
         "idle_ms": "Settle after this many ms of output silence",
         "strip_ansi": "Strip ANSI escape sequences from delta_output",
     },
+    "git_ops": {
+        "action": "status|diff|diff_stat|log|add|commit|push|pull|stash|checkout|branch",
+        "cwd": "Repository directory path",
+        "paths": "Optional list of file paths (used by diff/diff_stat/log/add/stash)",
+        "staged": "Inspect staged changes (--cached) on diff/diff_stat",
+        "base_ref": "Optional base commit/branch ref for diff/diff_stat",
+        "target_ref": "Optional target commit/branch ref for diff/diff_stat",
+        "context_lines": "Unified diff context lines (0..20)",
+        "max_chars": "Max diff characters returned (1000..200000)",
+        "limit": "Max commits returned on action='log' (1..100)",
+        "ref": "Optional ref/branch for log or checkout",
+        "author": "Optional author filter on action='log'",
+        "grep": "Optional commit message filter on action='log'",
+        "since": "Optional date filter on action='log'",
+        "all": "Stage all changes (`git add -A`) on action='add'",
+        "message": "Commit or stash message (written verbatim via stdin)",
+        "amend": "Amend previous commit on action='commit' (blocked on protected branches)",
+        "allow_empty": "Allow empty commit on action='commit'",
+        "remote": "Git remote name (default 'origin')",
+        "branch": "Target branch name",
+        "new_name": "New branch name when branch_action='rename'",
+        "create": "Create and switch to branch (`checkout -b`) on action='checkout'",
+        "start_point": "Optional start commit/branch when creating a branch",
+        "set_upstream": "Pass `-u` on action='push'",
+        "force_with_lease": "Pass `--force-with-lease` on push (blocked on protected branches)",
+        "force": "Dangerous flag (bare push --force, branch -D, checkout -f are blocked by guardrails)",
+        "confirm_protected": "Explicitly confirm direct non-force push to a protected branch",
+        "ff_only": "Pass `--ff-only` on action='pull' (default True)",
+        "rebase": "Pass `--rebase` on action='pull'",
+        "stash_action": "push|list|pop|apply|show|drop|clear (drop/clear blocked by destructive guardrails)",
+        "stash_ref": "Optional stash entry ref like 'stash@{0}'",
+        "include_untracked": "Include untracked files (`-u`) on stash push",
+        "branch_action": "list|create|rename|delete (delete uses safe -d only)",
+    },
     "batch_probe": {
         "code": "Read-only deterministic Python probe assigning summary data to RESULT",
         "cwd": "Target workspace directory",
@@ -267,6 +301,7 @@ CTX_REV_CORE_TOOLS: frozenset[str] = frozenset(
         "manage_files",
         "run_command",
         "run_python",
+        "git_ops",
         "batch_probe",
     }
 )
@@ -344,6 +379,8 @@ class ToolSpec:
                 return tuple(v for v in vals if v == "list")
             if self.base_name == "bg_command":
                 return tuple(v for v in vals if v in ("status", "list"))
+            if self.base_name == "git_ops":
+                return tuple(v for v in vals if v in ("status", "diff", "diff_stat", "log"))
             if self.base_name == "workspace_memory":
                 return tuple(v for v in vals if v in ("read", "search"))
             if self.base_name == "code_intel":

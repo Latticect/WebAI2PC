@@ -579,12 +579,12 @@ def test_08_skill_renderer_mcp_tools_scope_skills_undo_history_and_cua_mode(tmp_
     for band in (SafetyBand.READONLY, SafetyBand.WORKSPACE_WRITE, SafetyBand.WORKSPACE_EXEC, SafetyBand.HOST_ADMIN):
         sp = ToolSpec(base_name=f"t_{band.value}", handler=lambda: {}, safety_band=band)
         assert is_band_permitted_by_scopes(sp, ["mcp:tools"]) is True
-    assert len(disp.active_tool_specs(scopes=["mcp:tools"])) == 16
+    assert len(disp.active_tool_specs(scopes=["mcp:tools"])) == 17
     assert all(sp.safety_band == SafetyBand.READONLY for sp in disp.active_tool_specs(scopes=["server:read"]))
     prev_mb = dict(getattr(pol, "mindboard_policy", {}) or {})
     try:
         setattr(pol, "mindboard_policy", {**prev_mb, "mode": "collab"})
-        assert len(disp.active_tool_specs(scopes=["mcp:tools"])) == 17
+        assert len(disp.active_tool_specs(scopes=["mcp:tools"])) == 18
         assert all(sp.safety_band == SafetyBand.READONLY for sp in disp.active_tool_specs(scopes=["server:read"]))
     finally:
         setattr(pol, "mindboard_policy", prev_mb)

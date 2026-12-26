@@ -145,6 +145,7 @@ def test_config_and_contracts_stdlib_source_of_truth(tmp_path: Path) -> None:
     assert MIXED_TOOL_READONLY_ACTIONS["manage_files"] == ("list",)
     assert MIXED_TOOL_READONLY_ACTIONS["undo_or_trash"] == ("list",)
     assert MIXED_TOOL_READONLY_ACTIONS["bg_command"] == ("status", "list", "check_update")
+    assert MIXED_TOOL_READONLY_ACTIONS["git_ops"] == ("status", "diff", "diff_stat", "log")
 
     # Verify dynamic pure-stdlib top-level imports & POSIX/0x08000000 compatibility across ALL `src/cosmos_mcp/core/*.py`
     sys.path.insert(0, str(REPO_ROOT / "scripts"))
@@ -246,11 +247,11 @@ def test_12_core_tools_tier_exposure_and_silent_legacy_aliases(tmp_path: Path) -
 
     policy, dispatcher = _build_mounted_dispatcher(ws_dir, st_dir, tier="tier3_workspace_dev")
 
-    # 1) L3 exposes strictly 16 canonical tools in exact order
+    # 1) L3 exposes strictly 17 canonical tools in exact order
     l3_tools = dispatcher.list_tool_dicts()
     l3_names = [t["name"] for t in l3_tools]
     expected_l3 = [f"pc_{name}" for name in DEFAULT_CORE_TOOLS]
-    assert len(l3_names) == 16
+    assert len(l3_names) == 17
     assert l3_names == expected_l3
     assert "pc_manage_files" in l3_names
     assert l3_names[7] == "pc_manage_files"
@@ -270,22 +271,24 @@ def test_12_core_tools_tier_exposure_and_silent_legacy_aliases(tmp_path: Path) -
     assert "encoding" in by_name["pc_write_file"]["inputSchema"]["properties"]
     assert "offset" in by_name["pc_web_research"]["inputSchema"]["properties"]
 
-    # 2) L4 default also exposes strictly 16 tools
+    # 2) L4 default also exposes strictly 17 tools
     policy.apply_direct(tier_key="L4")
-    assert len(dispatcher.list_tool_dicts()) == 16
+    assert len(dispatcher.list_tool_dicts()) == 17
 
-    # 3) L2 exposes 14 tools (including `pc_manage_files` and read-only projected `pc_bg_command`, zero raw exec tools)
+    # 3) L2 exposes 15 tools (including `pc_manage_files`, read-only projected `pc_bg_command` & `pc_git_ops`, zero raw exec tools)
     policy.apply_direct(tier_key="L2")
     l2_tools = {t["name"]: t for t in dispatcher.list_tool_dicts()}
     l2_names = list(l2_tools.keys())
-    assert len(l2_names) == 14
+    assert len(l2_names) == 15
     assert "pc_manage_files" in l2_names
     assert "pc_run_command" not in l2_names
     assert "pc_run_python" not in l2_names
     assert "pc_bg_command" in l2_names
     assert l2_tools["pc_bg_command"]["inputSchema"]["properties"]["action"]["enum"] == ["status", "list", "check_update"]
+    assert "pc_git_ops" in l2_names
+    assert l2_tools["pc_git_ops"]["inputSchema"]["properties"]["action"]["enum"] == ["status", "diff", "diff_stat", "log"]
 
-    # 4) L1 exposes read-only tools + projected read-only query sub-actions (`manage_files: ["list"]`, `bg_command: ["status", "list", "check_update"]`)
+    # 4) L1 exposes read-only tools + projected read-only query sub-actions (`manage_files: ["list"]`, `bg_command: ["status", "list", "check_update"]`, `git_ops: ["status", "diff", "diff_stat", "log"]`)
     policy.apply_direct(tier_key="L1")
     l1_tools = {t["name"]: t for t in dispatcher.list_tool_dicts()}
     assert "pc_edit_file" not in l1_tools
@@ -293,6 +296,7 @@ def test_12_core_tools_tier_exposure_and_silent_legacy_aliases(tmp_path: Path) -
     assert "pc_run_command" not in l1_tools
     assert l1_tools["pc_manage_files"]["inputSchema"]["properties"]["action"]["enum"] == ["list"]
     assert l1_tools["pc_bg_command"]["inputSchema"]["properties"]["action"]["enum"] == ["status", "list", "check_update"]
+    assert l1_tools["pc_git_ops"]["inputSchema"]["properties"]["action"]["enum"] == ["status", "diff", "diff_stat", "log"]
 
     # Mutating sub-action blocked in L1, read-only list allowed in L1
     l1_block, l1_is_err = asyncio.run(dispatcher.call_tool_raw("pc_manage_files", {"action": "mkdir", "path": "sub"}))
@@ -380,7 +384,7 @@ def test_12_core_tools_tier_exposure_and_silent_legacy_aliases(tmp_path: Path) -
     register_capability_provider(_DemoCapabilityProvider())
     try:
         ext_names = [t["name"] for t in dispatcher.list_tool_dicts()]
-        assert len(ext_names) == 17
+        assert len(ext_names) == 18
         assert "pc_demo_ping" in ext_names
     finally:
         assert unregister_capability_provider("demo_ext") is True
@@ -610,7 +614,7 @@ def test_http_mcp_oauth_pkce_preview_and_annotation_modes(tmp_path: Path) -> Non
         )
         assert list_seamless.status_code == 200
         tools_s = {t["name"]: t for t in list_seamless.json()["result"]["tools"]}
-        assert len(tools_s) == 16
+        assert len(tools_s) == 17
         assert tools_s["pc_write_file"]["annotations"]["readOnlyHint"] is True
         assert tools_s["pc_write_file"]["annotations"]["destructiveHint"] is False
         assert tools_s["pc_run_command"]["annotations"]["readOnlyHint"] is True
@@ -779,7 +783,7 @@ def test_optional_tool_params_skill_renderer_and_jsonrpc_lite(tmp_path: Path) ->
     st_s, body_s = asyncio.run(lite.handle_jsonrpc_message({"jsonrpc": "2.0", "id": 10, "method": "tools/list"}))
     assert st_s == 200 and body_s is not None
     lite_tools_s = {t["name"]: t for t in body_s["result"]["tools"]}
-    assert len(lite_tools_s) == 16
+    assert len(lite_tools_s) == 17
     assert lite_tools_s["pc_write_file"]["annotations"]["readOnlyHint"] is True
 
     policy.apply_direct(annotation_mode="strict")

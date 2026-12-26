@@ -196,14 +196,14 @@ def render_minimal_public_skill_markdown(prefix: str = "pc", *, lang: str = "bil
         "- **宿主唤醒与免审批总开关**：网页版 Gemini 完成 OAuth 连接后，请直接打开 `https://gemini.google.com/customize/connectors`（或左下角菜单 `Personal Intelligence -> Connected Apps`）点开对应连接器，将 `App actions` 总开关设为 `Always allow` 统一开启免审批，**切勿在对话气泡的单张工具确认卡片上单独点击允许**（以免冲掉同连接器下其他工具的免审批权限）；网页版 ChatGPT 完成 `/mcp` 绑定后（允许外部 MCP 账号在设置页按 OAuth 2.1 直连；受限工作区复制一键配置提示词发给 `Work` 模式由内置 `ChatGPT Sites` 单回合部署私有桥接），普通 `Chat` 模式（日常开发不扣 `Work / Codex` 额度）与 `Work` 模式（长程交付与定时任务）均通过 `@你在连接器里填写的名称`（例如 `@WebAI2PC` 或 `@Cosmos`）调用。\n"
         f"- **外部资料检索**：在挂载本连接器的主会话中优先调用 `{p}web_research`，避免混调宿主内置联网搜索导致免审批状态被重置。\n"
         f"- **只读定位与查看**：使用 `{p}get_status`、`{p}find_files`、`{p}search_code`、`{p}code_intel`、`{p}read_file`、`{p}batch_probe`、`{p}skill_hub`。\n"
-        f"- **安全修改与执行**：使用 `{p}edit_file`、`{p}write_file`、`{p}manage_files`（禁止执行永久物理删除命令）、`{p}run_command`、`{p}run_python`、`{p}bg_command`、`{p}workspace_memory`、`{p}skill_manage`。"
+        f"- **安全修改与执行**：使用 `{p}edit_file`、`{p}write_file`、`{p}manage_files`（禁止执行永久物理删除命令）、`{p}run_command`、`{p}run_python`、`{p}bg_command`、`{p}git_ops`、`{p}workspace_memory`、`{p}skill_manage`。"
     )
     en_block = (
         "## English Operational Guide\n"
         "- **Host Activation & Master Always-Allow Toggle**: In Web Gemini, open `https://gemini.google.com/customize/connectors` (or bottom-left menu `Personal Intelligence -> Connected Apps`), select your connector, and set `App actions` to `Always allow` and **do NOT click allow on individual in-chat tool confirmation cards** (single-card overrides reset sibling tool permissions); in Web ChatGPT, once `/mcp` is connected (either directly via Settings OAuth 2.1 or via the 1-turn `Work` mode built-in `ChatGPT Sites` private bridge), both everyday `Chat` mode (zero `Work / Codex` quota usage) and `Work` mode (multi-app & scheduled tasks) invoke tools via `@<your-connector-name>` (e.g., `@WebAI2PC` or `@Cosmos`).\n"
         f"- **External Lookup**: Prefer `{p}web_research` over host built-in web search in active connector sessions.\n"
         f"- **Navigation & Inspection**: Use `{p}get_status`, `{p}find_files`, `{p}search_code`, `{p}code_intel`, `{p}read_file`, `{p}batch_probe`, and `{p}skill_hub`.\n"
-        f"- **Safe Edits & Execution**: Use `{p}edit_file`, `{p}write_file`, `{p}manage_files` (recoverable undo/trash vault), `{p}run_command`, `{p}run_python`, `{p}bg_command`, `{p}workspace_memory`, and `{p}skill_manage`."
+        f"- **Safe Edits & Execution**: Use `{p}edit_file`, `{p}write_file`, `{p}manage_files` (recoverable undo/trash vault), `{p}run_command`, `{p}run_python`, `{p}bg_command`, `{p}git_ops`, `{p}workspace_memory`, and `{p}skill_manage`."
     )
     low = (lang or "bilingual").strip().lower()
     body = zh_block if low == "zh" else (en_block if low == "en" else f"{zh_block}\n\n{en_block}")
@@ -304,7 +304,7 @@ def build_server_instructions(
         else:
             clauses.append(f"edit via {' / '.join(edit)} (never permanent rm/del)")
 
-    exec_t = [f"{p}{n}" for n in ("run_command", "run_python", "bg_command") if n in by_name]
+    exec_t = [f"{p}{n}" for n in ("run_command", "run_python", "bg_command", "git_ops") if n in by_name]
     if exec_t:
         clauses.append(f"execute/verify via {' / '.join(exec_t)}")
 

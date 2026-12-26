@@ -235,7 +235,7 @@ def test_studio_e2e_single_password_session_pack_cleanup_and_recovery(tmp_path: 
             st0 = client.get("/api/studio/state").json()
             assert st0["ok"] is True
             assert st0["unlocked"] is True
-            assert st0["tools_center"]["core_count"] == 16
+            assert st0["tools_center"]["core_count"] == 17
             base_skill_count = st0["skills"]["count"]
             assert isinstance(base_skill_count, int) and base_skill_count >= 0
             csrf = st0["csrf_token"]

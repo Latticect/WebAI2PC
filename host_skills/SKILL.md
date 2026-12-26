@@ -1,6 +1,6 @@
 ---
 name: cosmos-mcp-guide
-description: WebAI2PC (Cosmos MCP) 连接器宿主操作守则，适用于网页版 Google Gemini（任务模式与手机端）及网页版 ChatGPT（设置页 OAuth 直连或 Work 模式内置 ChatGPT Sites 单回合一键接入，日常控机用 Chat 模式省额度、长程与定时任务用 Work 模式），涵盖首句唤醒（@你在连接器里填写的名称，如 @WebAI2PC 或 @Cosmos）、免审批总开关、子智能体挂载、工作区读写分层、Office 文档安全修订、单入口 target="auto" 跨机路由及 16 项核心工具规范。
+description: WebAI2PC (Cosmos MCP) 连接器宿主操作守则，适用于网页版 Google Gemini（任务模式与手机端）及网页版 ChatGPT（设置页 OAuth 直连或 Work 模式内置 ChatGPT Sites 单回合一键接入，日常控机用 Chat 模式省额度、长程与定时任务用 Work 模式），涵盖首句唤醒（@你在连接器里填写的名称，如 @WebAI2PC 或 @Cosmos）、免审批总开关、子智能体挂载、工作区读写分层、Office 文档安全修订、单入口 target="auto" 跨机路由及 17 项核心工具规范。
 ---
 
 # WebAI2PC (Cosmos MCP) 宿主操作守则（v1.2）
@@ -20,7 +20,7 @@ description: WebAI2PC (Cosmos MCP) 连接器宿主操作守则，适用于网页
 - **并行子智能体挂载**：涉及多模块对比、多目录核查或读取多份大文件时，先在父会话通过 `retriever:expand_tools` 展开后续需要的 `pc_*` 工具，再拆分为 2 至 4 路并行的 `invoke_subagent` 子任务。每条子任务的 `description` 开头写上 `@你在连接器里填写的名称`（如 `@WebAI2PC` 或 `@Cosmos`）并传入 `caller="sub-<角色>"`。收到任一子任务回调后，调用 `conversations:list(only_return_subagents=true)` 与 `conversations:read` 核查全部已派发子任务状态。
 - **简短追问与上下文压缩恢复**：当后续追问未显式带 `@连接器名称` 或长对话触发上下文自动压缩导致工具声明未展开时，先调用 `retriever:expand_tools` 重新加载所需 `pc_*` 工具。压缩恢复后修改文件前，先用 `pc_get_status`、`pc_find_files`、`pc_code_intel` 或 `pc_read_file` 核对磁盘最新内容。
 
-## 3. 默认 16 项核心工具分工、读写分层与跨机路由
+## 3. 默认 17 项核心工具分工、读写分层与跨机路由
 
 ### （1）单入口 `target="auto"` 跨机路由与工作区读写分层
 - **跨机路由参数**：当连接器挂载在 24 小时服务器主站并接入本地电脑子节点时，所有工具均支持 `target="auto"`（默认按目标路径自动发往服务器或对应本地电脑），也可显式传入 `target="local"`、`target="server"` 或节点名称；目标电脑离线时会返回 `ERR_NODE_OFFLINE`。
@@ -42,6 +42,7 @@ description: WebAI2PC (Cosmos MCP) 连接器宿主操作守则，适用于网页
 ### （4）无窗口执行与耗时任务自动转后台（执行工具）
 - **终端命令与多行 Python**：短命令调用 `pc_run_command(command="...", cwd="...")`；多行验证或数据处理脚本优先调用 `pc_run_python(code="...", cwd="...")` 通过标准输入执行。所有子进程均在后台无窗口运行，不抢占用户前台窗口焦点。
 - **自动转后台与 `pc_bg_command`**：运行超过同步等待阈值的任务会自动转为后台任务并返回 `job_id`（也可直接调 `pc_bg_command(action="start", command="...")`），随后用 `pc_bg_command(action="wait"|"status", job_id="...", wait_seconds=20)` 查看进度与日志，终止任务用 `action="kill"`。
+- **结构化 Git 操作（`pc_git_ops`）**：无需 Shell 拼接引号即可操作本地仓库，自动按权限分级：`L1`/`L2` 与 `/mcp/readonly` 仅暴露只读 `status`、`diff`、`diff_stat`、`log`；`L3`/`L4` 额外开放 `add`、`commit`、`push`、`pull`、`stash`、`checkout`、`branch`，并默认拦截裸强推（`--force`）、强删分支（`-D`）、`stash drop/clear` 与受保护分支未确认直推。
 
 ## 4. 可选外设扩展包规范（开启对应扩展包后可用）
 
