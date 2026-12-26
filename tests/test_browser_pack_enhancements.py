@@ -17,6 +17,7 @@ from cosmos_mcp.core.proc import win32_no_window_flags
 from cosmos_mcp.packs.browser import (
     BROWSER_USE_ACTIONS,
     BrowserPackPlugin,
+    _normalize_pw_key,
     _parse_and_validate_attach_cdp_target,
     _parse_cdp_key_chord,
     find_system_chromium_binary,
@@ -124,6 +125,18 @@ def test_parse_cdp_key_chord() -> None:
     assert ch["key"] == "x"
     assert ch["text"] == "x"
 
+    plus = _parse_cdp_key_chord("+")
+    assert plus["key"] == "+"
+    assert plus["modifiers"] == 0
+
+    ctrl_plus = _parse_cdp_key_chord("Control++")
+    assert ctrl_plus["key"] == "+"
+    assert ctrl_plus["modifiers"] == 2
+
+    assert _normalize_pw_key("Ctrl+a") == "Control+a"
+    assert _normalize_pw_key("Esc") == "Escape"
+    assert _normalize_pw_key("Cmd+Shift+k") == "Meta+Shift+k"
+
     with pytest.raises(ValueError):
         _parse_cdp_key_chord("")
 
@@ -162,11 +175,15 @@ def test_attach_cdp_target_validation_blocks_non_loopback_and_mcp_port_and_disab
 
 
 def test_upload_file_blocks_outside_workspace_and_protected_env(tmp_path: Path) -> None:
-    ws, _, _, plugin = _make_plugin(tmp_path)
+    import os
+
+    ws, state_dir, _, plugin = _make_plugin(tmp_path)
     outside = tmp_path / "secret.txt"
     outside.write_text("outside", encoding="utf-8")
     env_file = ws / ".env"
     env_file.write_text("API_KEY=secret\n", encoding="utf-8")
+    state_file = state_dir / "random.txt"
+    state_file.write_text("state", encoding="utf-8")
 
     res_out = plugin.browser_use(action="upload_file", selector="#up", file_paths=[str(outside)])
     assert res_out["ok"] is False
@@ -176,6 +193,20 @@ def test_upload_file_blocks_outside_workspace_and_protected_env(tmp_path: Path) 
     assert res_env["ok"] is False
     assert res_env.get("blocked_by_guardrail") is True
 
+    res_state = plugin.browser_use(action="upload_file", selector="#up", file_paths=[str(state_file)])
+    assert res_state["ok"] is False
+    assert res_state.get("blocked_by_guardrail") is True
+
+    sym = ws / "innocent.txt"
+    try:
+        os.symlink(env_file, sym)
+    except OSError:
+        sym = None
+    if sym is not None:
+        res_sym = plugin.browser_use(action="upload_file", selector="#up", file_paths=[str(sym)])
+        assert res_sym["ok"] is False
+        assert res_sym.get("blocked_by_guardrail") is True
+
 
 def test_browser_use_actions_list_contains_enhancements() -> None:
     for act in ("upload_file", "press_key", "dialog", "console_logs", "network_requests", "attach_cdp"):
@@ -184,7 +215,8 @@ def test_browser_use_actions_list_contains_enhancements() -> None:
 
 @pytest.mark.skipif(find_system_chromium_binary() is None, reason="No system Chromium/Edge/Chrome found")
 def test_live_browser_enhancements_e2e(tmp_path: Path) -> None:
-    ws, _, _, plugin = _make_plugin(tmp_path, backend="cdp")
+    ws, _, guard, plugin = _make_plugin(tmp_path, backend="cdp")
+    guard.redact_project_secrets = True
     upload_f = ws / "sample_upload.txt"
     upload_f.write_text("hello upload", encoding="utf-8")
 
@@ -234,6 +266,7 @@ def test_live_browser_enhancements_e2e(tmp_path: Path) -> None:
         logs_err = plugin.browser_use(action="console_logs", level="error")
         assert logs_err["ok"] is True
         assert logs_err["returned_count"] >= 1
+        assert all("sk-1234567890abcdef1234567890abcdef" not in str(l.get("text") or "") for l in logs_err["logs"])
         logs_all = plugin.browser_use(action="console_logs", clear=True)
         assert any(l["level"] == "pageerror" for l in logs_all["logs"])
         logs_empty = plugin.browser_use(action="console_logs")
@@ -255,7 +288,9 @@ def test_live_browser_enhancements_e2e(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(find_system_chromium_binary() is None, reason="No system Chromium/Edge/Chrome found")
-def test_attach_cdp_non_destructive_detach(tmp_path: Path) -> None:
+def test_attach_cdp_non_destructive_detach(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import cosmos_mcp.packs.browser as browser_mod
+
     browser_exe = find_system_chromium_binary()
     assert browser_exe is not None
     ext_prof = tmp_path / "ext_profile"
@@ -312,6 +347,7 @@ def test_attach_cdp_non_destructive_detach(tmp_path: Path) -> None:
         assert att["owns_process"] is False
         assert att["backend"] == "cdp_attach"
 
+        monkeypatch.setattr(browser_mod, "find_system_chromium_binary", lambda: None)
         snap = plugin.browser_use(action="snapshot")
         assert snap["ok"] is True
 

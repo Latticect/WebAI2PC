@@ -461,11 +461,16 @@ _CDP_MODIFIER_BITS: Dict[str, int] = {
 
 
 def _parse_cdp_key_chord(raw_key: str) -> Dict[str, Any]:
-    """Parse Playwright-style key or chord (e.g. 'Enter', 'Control+a', 'Shift+Tab') into CDP key event params."""
+    """Parse Playwright-style key or chord (e.g. 'Enter', 'Control+a', 'Control++', 'Shift+Tab') into CDP key event params."""
     clean = str(raw_key or "").strip()
     if not clean:
         raise ValueError("Key string must not be empty.")
-    parts = [p.strip() for p in clean.split("+") if p.strip()]
+    if clean == "+":
+        parts = ["+"]
+    elif clean.endswith("++") and len(clean) > 2:
+        parts = [p.strip() for p in clean[:-2].split("+") if p.strip()] + ["+"]
+    else:
+        parts = [p.strip() for p in clean.split("+") if p.strip()]
     if not parts:
         raise ValueError("Key string must not be empty.")
     modifiers = 0
@@ -527,6 +532,39 @@ def _parse_cdp_key_chord(raw_key: str) -> Dict[str, Any]:
         "modifiers": modifiers,
         "text": "",
     }
+
+
+def _normalize_pw_key(raw_key: str) -> str:
+    """Normalize shorthand key/modifier aliases for Playwright `page.keyboard.press`."""
+    clean = str(raw_key or "").strip()
+    if not clean or clean == "+":
+        return clean
+    mod_map = {
+        "ctrl": "Control",
+        "control": "Control",
+        "cmd": "Meta",
+        "command": "Meta",
+        "meta": "Meta",
+        "option": "Alt",
+        "alt": "Alt",
+        "shift": "Shift",
+    }
+    key_map = {
+        "esc": "Escape",
+        "del": "Delete",
+        "return": "Enter",
+        "space": "Space",
+    }
+    if clean.endswith("++") and len(clean) > 2:
+        mods_raw = [p.strip() for p in clean[:-2].split("+") if p.strip()]
+        main_raw = "+"
+    else:
+        toks = [p.strip() for p in clean.split("+") if p.strip()]
+        mods_raw = toks[:-1]
+        main_raw = toks[-1] if toks else clean
+    norm_mods = [mod_map.get(m.lower(), m) for m in mods_raw]
+    norm_main = key_map.get(main_raw.lower(), main_raw)
+    return "+".join([*norm_mods, norm_main]) if norm_mods else norm_main
 
 
 def _parse_and_validate_attach_cdp_target(
@@ -1914,6 +1952,13 @@ class _HeadlessCdpPage:
 
         if not ws_page_url:
             raise RuntimeError(f"No attachable page target exposed on 127.0.0.1:{eff_port}")
+
+        ws_parsed = urlsplit(ws_page_url)
+        ws_host = (ws_parsed.hostname or "").strip().lower().strip("[]")
+        if ws_parsed.scheme.lower() not in ("ws", "wss") or ws_host not in ("127.0.0.1", "localhost", "::1"):
+            raise RuntimeError(
+                f"Refusing to attach to non-loopback CDP WebSocket target: {ws_page_url!r}"
+            )
 
         inst = cls.__new__(cls)
         inst._owns_process = False
@@ -3962,7 +4007,14 @@ class BrowserPackPlugin:
                 ensure_page_fn, _, _ = handles
                 _, page_a = ensure_page_fn(attach_ssrf_ctx)
                 tabs_a = page_a.list_tabs_cdp() if isinstance(page_a, _HeadlessCdpPage) else []
-                clean_tabs_a = [{k: v for k, v in t.items() if not k.startswith("_")} for t in tabs_a]
+                clean_tabs_a = [
+                    {
+                        **{k: v for k, v in t.items() if not k.startswith("_")},
+                        "url": _redact_optional(self.guard, str(t.get("url") or "")),
+                        "title": _redact_optional(self.guard, str(t.get("title") or "")),
+                    }
+                    for t in tabs_a
+                ]
                 return {
                     "ok": True,
                     "pack": "browser",
@@ -3972,8 +4024,8 @@ class BrowserPackPlugin:
                     "backend": new_w.active_backend,
                     "cdp_port": target_port,
                     "browser_version": getattr(page_a, "browser_version", ""),
-                    "url": page_a.url,
-                    "title": page_a.title(),
+                    "url": _redact_optional(self.guard, str(page_a.url or "")),
+                    "title": _redact_optional(self.guard, str(page_a.title() or "")),
                     "tab_count": len(clean_tabs_a),
                     "tabs": clean_tabs_a,
                 }
@@ -4004,7 +4056,10 @@ class BrowserPackPlugin:
             except ImportError:
                 has_pw = False
         sys_browser_bin = find_system_chromium_binary()
-        if not has_pw and sys_browser_bin is None:
+        with _GLOBAL_WORKERS_LOCK:
+            w_exist = _GLOBAL_WORKERS.get(prof_key)
+            has_attached_worker = bool(w_exist is not None and w_exist._alive and w_exist.attached_cdp_port > 0)
+        if not has_pw and sys_browser_bin is None and not has_attached_worker:
             return {
                 "ok": False,
                 "pack": "browser",
@@ -4134,26 +4189,46 @@ class BrowserPackPlugin:
                 }
             for rfp in raw_fps:
                 cand_p = self.guard.normalize_target_path(rfp, base_dir=str(ws_root))
-                g_err = self.guard.check_path_access(cand_p, mode="read", tool_name="browser_use")
-                if g_err:
+                real_p = cand_p.resolve()
+                for check_p in (cand_p, real_p):
+                    g_err = self.guard.check_path_access(check_p, mode="read", tool_name="browser_use")
+                    if g_err:
+                        return {
+                            "ok": False,
+                            "pack": "browser",
+                            "action": "upload_file",
+                            "blocked_by_guardrail": True,
+                            "error": g_err,
+                        }
+                eff_sr_resolved = eff_sr.resolve()
+                try:
+                    real_p.relative_to(eff_sr_resolved)
+                    in_state_root = True
+                except ValueError:
+                    in_state_root = False
+                if in_state_root:
                     return {
                         "ok": False,
                         "pack": "browser",
                         "action": "upload_file",
                         "blocked_by_guardrail": True,
-                        "error": g_err,
+                        "error": f"[GUARD CREDENTIAL ISOLATION]: Refusing to upload file inside Cosmos state_root `{cand_p.name}` via browser_use.",
                     }
-                nm_low = cand_p.name.lower()
-                is_env_secret = (
-                    (nm_low == ".env" or nm_low.startswith(".env."))
-                    and not nm_low.endswith((".example", ".sample", ".template", ".dist"))
-                )
-                is_key_secret = (
-                    nm_low.endswith((".pem", ".key", ".p12", ".pfx"))
-                    or nm_low.startswith(("id_rsa", "id_ed25519", "id_ecdsa"))
-                    or nm_low in ("auth.json", "totp_secret.key", "owner_password.txt", "credentials.json")
-                )
-                if is_env_secret or is_key_secret:
+                is_secret_name = False
+                for nm_low in (cand_p.name.lower(), real_p.name.lower()):
+                    is_env_secret = (
+                        (nm_low == ".env" or nm_low.startswith(".env."))
+                        and not nm_low.endswith((".example", ".sample", ".template", ".dist"))
+                    )
+                    is_key_secret = (
+                        nm_low.endswith((".pem", ".key", ".p12", ".pfx"))
+                        or nm_low.startswith(("id_rsa", "id_ed25519", "id_ecdsa"))
+                        or nm_low in ("auth.json", "totp_secret.key", "owner_password.txt", "credentials.json")
+                    )
+                    if is_env_secret or is_key_secret:
+                        is_secret_name = True
+                        break
+                if is_secret_name:
                     return {
                         "ok": False,
                         "pack": "browser",
@@ -4161,14 +4236,14 @@ class BrowserPackPlugin:
                         "blocked_by_guardrail": True,
                         "error": f"[GUARD CREDENTIAL ISOLATION]: Refusing to upload sensitive credential/secret file `{cand_p.name}` via browser_use.",
                     }
-                if not cand_p.is_file():
+                if not real_p.is_file():
                     return {
                         "ok": False,
                         "pack": "browser",
                         "action": "upload_file",
                         "error": f"Upload file not found or not a regular file: `{rfp}`",
                     }
-                validated_upload_paths.append(str(cand_p.resolve()))
+                validated_upload_paths.append(str(real_p))
 
         dl_dir, dl_err = self._resolve_download_dir(ws_root, "" if act == "upload_file" else save_path, act)
         if dl_err or dl_dir is None:
@@ -4632,6 +4707,16 @@ class BrowserPackPlugin:
                             )
                 if eff_wait_ms > 0:
                     page.wait_for_timeout(eff_wait_ms)
+                post_err = _verify_post_nav_url(page)
+                if post_err:
+                    return {
+                        "ok": False,
+                        "pack": "browser",
+                        "action": "upload_file",
+                        "blocked_by_guardrail": True,
+                        "blocked_by_ssrf_guard": True,
+                        "error": post_err,
+                    }
                 return {
                     "ok": True,
                     "pack": "browser",
@@ -4664,7 +4749,7 @@ class BrowserPackPlugin:
                     except ValueError as k_exc:
                         return {"ok": False, "pack": "browser", "action": "press_key", "error": str(k_exc)}
                 else:
-                    page.keyboard.press(clean_key)
+                    page.keyboard.press(_normalize_pw_key(clean_key))
                 if eff_wait_ms > 0:
                     page.wait_for_timeout(eff_wait_ms)
                 post_err = _verify_post_nav_url(page)
@@ -4706,17 +4791,24 @@ class BrowserPackPlugin:
                 is_cdp = isinstance(page, _HeadlessCdpPage)
                 if is_cdp:
                     page._pump_cdp_events(wait_sec=0.05)
+                handled_pending = False
+                armed_for_next = False
                 if d_act in ("accept", "dismiss"):
                     rule_obj = {"accept": d_act == "accept", "prompt_text": eff_prompt}
                     if is_cdp:
-                        page._next_dialog_rule = rule_obj
-                        with contextlib.suppress(Exception):
-                            hdl_p: Dict[str, Any] = {"accept": d_act == "accept"}
-                            if d_act == "accept" and eff_prompt:
-                                hdl_p["promptText"] = eff_prompt
+                        hdl_p: Dict[str, Any] = {"accept": d_act == "accept"}
+                        if d_act == "accept" and eff_prompt:
+                            hdl_p["promptText"] = eff_prompt
+                        try:
                             page._cdp_call("Page.handleJavaScriptDialog", hdl_p, timeout=1.0, record_events=False)
+                            handled_pending = True
+                            page._next_dialog_rule = None
+                        except Exception:
+                            page._next_dialog_rule = rule_obj
+                            armed_for_next = True
                     else:
                         worker.pw_next_dialog_rule = rule_obj
+                        armed_for_next = True
                 elif d_act in ("auto_accept", "auto_dismiss"):
                     if is_cdp:
                         page.dialog_policy = d_act
@@ -4737,6 +4829,8 @@ class BrowserPackPlugin:
                     "action": "dialog",
                     "dialog_action": d_act,
                     "policy": cur_pol,
+                    "handled_pending": handled_pending,
+                    "armed_for_next": armed_for_next,
                     "next_dialog_rule": dict(cur_rule) if cur_rule is not None else None,
                     "total_count": len(raw_hist),
                     "dialogs": red_hist,
