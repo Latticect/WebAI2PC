@@ -352,3 +352,116 @@ def test_cli_and_config_parse_pack_mcp_hub() -> None:
     assert parse_pack_spec("external_mcp") == ("mcp_hub",)
     assert "mcp_hub" in parse_pack_spec("all")
     assert "mcp_hub" in UNTRUSTED_EXTERNAL_TOOLS
+
+
+def test_concurrent_lazy_connect_spawns_single_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.setenv("MY_HUB_ENV_VAL", "ok")
+    _, state_dir, _, _, _, plugin = _make_hub_env(tmp_path)
+    _write_mock_config(tmp_path, state_dir)
+    try:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futs = [
+                pool.submit(
+                    plugin.mcp_hub,
+                    action="call",
+                    server="mock",
+                    tool="add_numbers",
+                    arguments={"a": i, "b": 1},
+                )
+                for i in range(4)
+            ]
+            results = [f.result() for f in futs]
+        assert [r["ok"] for r in results] == [True, True, True, True]
+        assert [r["output"] for r in results] == ["1", "2", "3", "4"]
+        st = plugin.mcp_hub(action="list_servers")
+        m_row = next(s for s in st["servers"] if s["name"] == "mock")
+        assert m_row["connected"] is True
+        assert m_row["pid"] > 0
+    finally:
+        close_all_mcp_hub_sessions(str(state_dir))
+
+
+def test_invalid_arguments_rejected_and_json_string_accepted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MY_HUB_ENV_VAL", "ok")
+    _, state_dir, _, _, _, plugin = _make_hub_env(tmp_path)
+    _write_mock_config(tmp_path, state_dir)
+    try:
+        r_bad = plugin.mcp_hub(action="call", server="mock", tool="add_numbers", arguments=[1, 2])  # type: ignore[arg-type]
+        assert r_bad["ok"] is False
+        assert r_bad["error_code"] == "INVALID_PARAMETER"
+
+        r_str = plugin.mcp_hub(action="call", server="mock", tool="add_numbers", arguments='{"a": 5, "b": 7}')  # type: ignore[arg-type]
+        assert r_str["ok"] is True
+        assert r_str["output"] == "12"
+    finally:
+        close_all_mcp_hub_sessions(str(state_dir))
+
+
+def test_compact_schema_and_stderr_env_secret_scrubbing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from cosmos_mcp.packs.mcp_hub import _compact_input_schema
+
+    big_schema = {
+        "type": "object",
+        "required": ["alpha"],
+        "properties": {
+            "alpha": {"type": "string", "description": "d" * 3500},
+            "beta": {"type": "integer", "description": "count"},
+        },
+    }
+    compacted = _compact_input_schema(big_schema, None, max_chars=2000)
+    assert compacted.get("_schema_compacted") is True
+    assert len(compacted["properties"]["alpha"]["description"]) <= 120
+
+    crash_script = tmp_path / "crash_mcp.py"
+    crash_script.write_text(
+        "import os, sys\n"
+        "sys.stderr.write('boom secret=' + os.environ.get('MY_CRASH_TOK', '') + '\\n')\n"
+        "sys.stderr.flush()\n"
+        "sys.exit(2)\n",
+        encoding="utf-8",
+    )
+    secret_val = "super_unique_env_secret_987654"
+    monkeypatch.setenv("MY_CRASH_TOK_ENV", secret_val)
+    _, state_dir, _, _, _, plugin = _make_hub_env(tmp_path)
+    cfg_dir = state_dir / "config"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    (cfg_dir / "mcp_servers.json").write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "crash": {
+                        "command": sys.executable,
+                        "args": ["-u", str(crash_script)],
+                        "env": {"MY_CRASH_TOK": "${MY_CRASH_TOK_ENV}"},
+                        "enabled": True,
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    try:
+        r_rec = plugin.mcp_hub(action="reconnect", server="crash")
+        assert r_rec["ok"] is False
+        err_txt = str(r_rec["errors"].get("crash") or "")
+        assert secret_val not in err_txt
+        assert "[REDACTED_MCP_ENV]" in err_txt
+    finally:
+        close_all_mcp_hub_sessions(str(state_dir))
+
+
+def test_guard_blocks_writing_mcp_servers_json_even_in_l4(tmp_path: Path) -> None:
+    ws = tmp_path / "ws"
+    state_dir = tmp_path / "state"
+    ws.mkdir(parents=True, exist_ok=True)
+    (state_dir / "config").mkdir(parents=True, exist_ok=True)
+    guard_l4 = WorkspaceGuard(
+        workspace_roots=[ws],
+        restrict_to_workspace=False,
+        state_root=state_dir,
+        tool_prefix="pc",
+    )
+    err = guard_l4.check_path_access(state_dir / "config" / "mcp_servers.json", mode="write")
+    assert err is not None

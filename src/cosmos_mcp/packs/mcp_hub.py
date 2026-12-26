@@ -151,6 +151,46 @@ def _expand_env_placeholders(raw_val: str) -> str:
     return _ENV_PLACEHOLDER_RE.sub(_repl, str(raw_val or ""))
 
 
+def _scrub_env_secrets(text: str, env_map: Optional[Dict[str, str]]) -> str:
+    """Replace any expanded literal env values (len >= 6) appearing in error/stderr text."""
+    out = str(text or "")
+    if not out or not env_map:
+        return out
+    for raw_v in env_map.values():
+        expanded = _expand_env_placeholders(raw_v)
+        if len(expanded) >= 6 and expanded in out:
+            out = out.replace(expanded, "[REDACTED_MCP_ENV]")
+    return out
+
+
+def _compact_input_schema(schema: Any, guard: Optional[Any], max_chars: int = 2000) -> Dict[str, Any]:
+    if not isinstance(schema, dict):
+        return {"type": "object", "properties": {}}
+    try:
+        raw_s = json.dumps(schema, ensure_ascii=False, default=str)
+    except Exception:
+        return {"type": "object", "properties": {}, "_schema_compacted": True}
+    if len(raw_s) <= max_chars:
+        return schema
+    props_out: Dict[str, Any] = {}
+    raw_props = schema.get("properties")
+    if isinstance(raw_props, dict):
+        for pk, pv in raw_props.items():
+            if not isinstance(pv, dict):
+                props_out[str(pk)] = {"type": "any"}
+                continue
+            item_s: Dict[str, Any] = {"type": pv.get("type", "any")}
+            if pv.get("description"):
+                item_s["description"] = _redact_text(guard, str(pv["description"]))[:120]
+            props_out[str(pk)] = item_s
+    return {
+        "type": schema.get("type", "object"),
+        "required": list(schema.get("required") or []) if isinstance(schema.get("required"), list) else [],
+        "properties": props_out,
+        "_schema_compacted": True,
+    }
+
+
 def _resolve_command_path(command: str) -> Optional[str]:
     clean = str(command or "").strip()
     if not clean:
@@ -475,7 +515,8 @@ class McpStdioClient:
             self.refresh_tools(timeout=eff_t)
         except Exception as exc:
             err_tail = self.stderr_excerpt()
-            self.last_error = f"{exc}" + (f" | stderr: {err_tail}" if err_tail else "")
+            raw_err = f"{exc}" + (f" | stderr: {err_tail}" if err_tail else "")
+            self.last_error = _scrub_env_secrets(raw_err, self.config.env)
             self.close()
             raise RuntimeError(self.last_error) from exc
 
@@ -585,6 +626,16 @@ class McpStdioClient:
 
 _GLOBAL_HUB_CLIENTS_LOCK = threading.Lock()
 _GLOBAL_HUB_CLIENTS: Dict[Tuple[str, str], McpStdioClient] = {}
+_GLOBAL_CONNECT_LOCKS: Dict[Tuple[str, str], threading.Lock] = {}
+
+
+def _get_connect_lock(key: Tuple[str, str]) -> threading.Lock:
+    with _GLOBAL_HUB_CLIENTS_LOCK:
+        lk = _GLOBAL_CONNECT_LOCKS.get(key)
+        if lk is None:
+            lk = threading.Lock()
+            _GLOBAL_CONNECT_LOCKS[key] = lk
+        return lk
 
 
 def close_all_mcp_hub_sessions(state_root_filter: Optional[str] = None) -> List[str]:
@@ -696,23 +747,21 @@ class McpHubPackPlugin:
         timeout: float = _DEFAULT_HANDSHAKE_TIMEOUT,
     ) -> McpStdioClient:
         key = self._client_key(state_root, cfg.name)
-        with _GLOBAL_HUB_CLIENTS_LOCK:
-            client = _GLOBAL_HUB_CLIENTS.get(key)
-            if client is not None and client.config == cfg and client.is_alive():
-                return client
+        conn_lock = _get_connect_lock(key)
+        with conn_lock:
+            with _GLOBAL_HUB_CLIENTS_LOCK:
+                client = _GLOBAL_HUB_CLIENTS.get(key)
+                if client is not None and client.config == cfg and client.is_alive():
+                    return client
+                if client is not None:
+                    _GLOBAL_HUB_CLIENTS.pop(key, None)
             if client is not None:
-                _GLOBAL_HUB_CLIENTS.pop(key, None)
-        if client is not None:
-            client.close()
-        new_client = McpStdioClient(cfg)
-        with _GLOBAL_HUB_CLIENTS_LOCK:
-            _GLOBAL_HUB_CLIENTS[key] = new_client
-        try:
+                client.close()
+            new_client = McpStdioClient(cfg)
+            with _GLOBAL_HUB_CLIENTS_LOCK:
+                _GLOBAL_HUB_CLIENTS[key] = new_client
             new_client.connect(timeout=min(timeout, cfg.timeout_seconds))
             return new_client
-        except Exception:
-            # Keep failed client entry only if we want last_error? Close already called inside connect().
-            raise
 
     def _summarize_server(
         self,
@@ -732,7 +781,7 @@ class McpHubPackPlugin:
             "description": cfg.description,
             "command": Path(cfg.command).name if os.path.isabs(cfg.command) else cfg.command,
             "env_keys": sorted(cfg.env.keys()),
-            "last_error": _redact_text(self.guard, client.last_error) if (client is not None and client.last_error) else "",
+            "last_error": _redact_text(self.guard, _scrub_env_secrets(client.last_error, cfg.env)) if (client is not None and client.last_error) else "",
         }
         if include_tools and client is not None and alive:
             item["tools"] = [t["name"] for t in client.tools]
@@ -747,7 +796,7 @@ class McpHubPackPlugin:
         query: str = "",
         include_tools: bool = False,
         limit: int = 30,
-        timeout_seconds: float = 30.0,
+        timeout_seconds: Optional[float] = None,
         max_output_chars: int = 24000,
         caller: str = "",
     ) -> Dict[str, Any]:
@@ -792,10 +841,12 @@ class McpHubPackPlugin:
             }
 
         clean_server = str(server or "").strip()
-        try:
-            eff_timeout = max(1.0, min(120.0, float(timeout_seconds or 30.0)))
-        except (TypeError, ValueError):
-            eff_timeout = 30.0
+        explicit_timeout: Optional[float] = None
+        if timeout_seconds is not None and not isinstance(timeout_seconds, bool):
+            try:
+                explicit_timeout = max(1.0, min(120.0, float(timeout_seconds)))
+            except (TypeError, ValueError):
+                explicit_timeout = None
 
         if act == "list_servers":
             servers_out = [
@@ -865,10 +916,11 @@ class McpHubPackPlugin:
             errors: Dict[str, str] = {}
             for cfg in targets:
                 try:
-                    self._ensure_connected_client(sr, cfg, timeout=eff_timeout)
+                    t_rec = explicit_timeout if explicit_timeout is not None else cfg.timeout_seconds
+                    self._ensure_connected_client(sr, cfg, timeout=t_rec)
                     reconnected.append(self._summarize_server(sr, cfg, include_tools=bool(include_tools)))
                 except Exception as exc:
-                    errors[cfg.name] = _redact_text(self.guard, str(exc))
+                    errors[cfg.name] = _redact_text(self.guard, _scrub_env_secrets(str(exc), cfg.env))
             return {
                 "ok": len(errors) == 0,
                 "pack": "mcp_hub",
@@ -905,9 +957,10 @@ class McpHubPackPlugin:
             server_errors: Dict[str, str] = {}
             for cfg in target_cfgs:
                 try:
-                    client = self._ensure_connected_client(sr, cfg, timeout=eff_timeout)
+                    t_sr = explicit_timeout if explicit_timeout is not None else min(_DEFAULT_HANDSHAKE_TIMEOUT, cfg.timeout_seconds)
+                    client = self._ensure_connected_client(sr, cfg, timeout=t_sr)
                 except Exception as exc:
-                    server_errors[cfg.name] = _redact_text(self.guard, str(exc))
+                    server_errors[cfg.name] = _redact_text(self.guard, _scrub_env_secrets(str(exc), cfg.env))
                     continue
                 for t_info in client.tools:
                     t_name = str(t_info.get("name") or "")
@@ -923,7 +976,7 @@ class McpHubPackPlugin:
                             "server": cfg.name,
                             "tool": t_name,
                             "description": _redact_text(self.guard, t_desc)[:400],
-                            "input_schema": t_schema,
+                            "input_schema": _compact_input_schema(t_schema, self.guard),
                         }
                     )
             total = len(matches)
@@ -971,9 +1024,42 @@ class McpHubPackPlugin:
                 "action": "call",
                 "error": f"MCP server `{clean_server}` is disabled in `{cfg_path.name}`.",
             }
-        eff_args = arguments if isinstance(arguments, dict) else {}
+        if arguments is None:
+            eff_args: Dict[str, Any] = {}
+        elif isinstance(arguments, dict):
+            eff_args = arguments
+        elif isinstance(arguments, str):
+            raw_arg_s = arguments.strip()
+            if not raw_arg_s:
+                eff_args = {}
+            else:
+                try:
+                    parsed_args = json.loads(raw_arg_s)
+                except ValueError:
+                    parsed_args = None
+                if not isinstance(parsed_args, dict):
+                    return {
+                        "ok": False,
+                        "pack": "mcp_hub",
+                        "action": "call",
+                        "server": clean_server,
+                        "tool": clean_tool,
+                        "error_code": "INVALID_PARAMETER",
+                        "error": "`arguments` must be a JSON object.",
+                    }
+                eff_args = parsed_args
+        else:
+            return {
+                "ok": False,
+                "pack": "mcp_hub",
+                "action": "call",
+                "server": clean_server,
+                "tool": clean_tool,
+                "error_code": "INVALID_PARAMETER",
+                "error": "`arguments` must be a JSON object.",
+            }
         eff_max_chars = max(1000, min(100000, int(max_output_chars or 24000)))
-        eff_call_timeout = min(eff_timeout, cfg_c.timeout_seconds) if timeout_seconds is None else eff_timeout
+        eff_call_timeout = explicit_timeout if explicit_timeout is not None else cfg_c.timeout_seconds
         try:
             client = self._ensure_connected_client(sr, cfg_c, timeout=eff_call_timeout)
             raw_res = client.call_tool(clean_tool, eff_args, timeout=eff_call_timeout)
@@ -985,7 +1071,7 @@ class McpHubPackPlugin:
                 "server": clean_server,
                 "tool": clean_tool,
                 "error_code": "TIMEOUT",
-                "error": _redact_text(self.guard, str(exc)),
+                "error": _redact_text(self.guard, _scrub_env_secrets(str(exc), cfg_c.env)),
             }
         except Exception as exc:
             return {
@@ -994,7 +1080,7 @@ class McpHubPackPlugin:
                 "action": "call",
                 "server": clean_server,
                 "tool": clean_tool,
-                "error": _redact_text(self.guard, str(exc)),
+                "error": _redact_text(self.guard, _scrub_env_secrets(str(exc), cfg_c.env)),
             }
 
         is_upstream_err = bool(isinstance(raw_res, dict) and raw_res.get("isError", False))
