@@ -584,6 +584,7 @@ _PROMPT_ALIASES: Dict[str, str] = {
 OPTIONAL_PACK_SPECS: Dict[str, Tuple[str, ...]] = {
     "browser": ("browser_use",),
     "cua": ("cua_window",),
+    "mcp_hub": ("mcp_hub",),
 }
 _PACK_ALIASES: Dict[str, str] = {
     "browser": "browser",
@@ -594,6 +595,10 @@ _PACK_ALIASES: Dict[str, str] = {
     "desktop": "cua",
     "desktop_window": "cua",
     "gui": "cua",
+    "mcp_hub": "mcp_hub",
+    "mcphub": "mcp_hub",
+    "hub": "mcp_hub",
+    "external_mcp": "mcp_hub",
 }
 
 
@@ -762,7 +767,7 @@ def parse_pack_spec(raw: Any, strict: bool = False) -> Tuple[str, ...]:
         if not mapped or mapped not in OPTIONAL_PACK_SPECS:
             if strict:
                 raise ValueError(
-                    f"Unknown capability pack `{tok}` (expected 'browser', 'desktop', or 'browser,desktop')."
+                    f"Unknown capability pack `{tok}` (expected 'browser', 'desktop', 'mcp_hub', or 'browser,desktop,mcp_hub')."
                 )
             continue
         if mapped not in out:
@@ -1324,6 +1329,7 @@ PACK_DISPLAY_ZH: Dict[str, str] = {
     "cua_window": "桌面窗口感知",
     "desktop": "桌面窗口感知",
     "desktop_window": "桌面窗口感知",
+    "mcp_hub": "外部 MCP 聚合",
 }
 
 

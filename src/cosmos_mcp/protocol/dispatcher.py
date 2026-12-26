@@ -2690,7 +2690,7 @@ class KernelDispatcher:
             if (
                 prof_lock_mode == "full_jail"
                 and not bool(active_profile.get("allow_native_shell", True))
-                and base_name in ("cua_window", "browser_use")
+                and base_name in ("cua_window", "browser_use", "mcp_hub")
             ):
                 gui_sess_err: Dict[str, Any] = {
                     "ok": False,

@@ -49,6 +49,7 @@ _ALL_STRIPPABLE_OPTIONAL_BASES: Tuple[str, ...] = tuple(
             "cua_window",
             "desktop_window",
             "web_research",
+            "mcp_hub",
         },
         key=len,
         reverse=True,

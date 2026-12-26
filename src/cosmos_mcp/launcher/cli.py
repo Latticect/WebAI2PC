@@ -349,18 +349,22 @@ def _parse_packs(raw: Any) -> List[str]:
         "cua": "cua",
         "cua_window": "cua",
         "gui": "cua",
+        "mcp_hub": "mcp_hub",
+        "mcphub": "mcp_hub",
+        "hub": "mcp_hub",
+        "external_mcp": "mcp_hub",
     }
     for it in items:
         if it in ("none", "off", "clear", "false"):
             return []
         if it == "all":
-            for pk in ("browser", "cua"):
+            for pk in ("browser", "cua", "mcp_hub"):
                 if pk not in out:
                     out.append(pk)
             continue
         mapped = alias.get(it)
         if not mapped:
-            raise ValueError(f"Unknown capability pack `{it}` (expected browser, desktop, or none).")
+            raise ValueError(f"Unknown capability pack `{it}` (expected browser, desktop, mcp_hub, or none).")
         if mapped not in out:
             out.append(mapped)
     return out
