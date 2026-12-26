@@ -477,6 +477,9 @@ _FILE_EDIT_CONTENT_KEYS: frozenset[str] = frozenset(
         "code",
         "body",
         "command",
+        "commands",
+        "verify_command",
+        "files",
     }
 )
 
@@ -993,6 +996,11 @@ class KernelDispatcher:
                 or args_d.get("project_dir")
                 or args_d.get("path")
             )
+            if not cand_cwd and isinstance(args_d.get("commands"), list):
+                for c_item in args_d["commands"]:
+                    if isinstance(c_item, dict) and c_item.get("cwd"):
+                        cand_cwd = c_item.get("cwd")
+                        break
             return _norm_one(cand_cwd, fallback_ws=True)
 
         for k in ("path", "resolved_path", "output_path", "root", "file_path", "target_path"):
@@ -1010,11 +1018,14 @@ class KernelDispatcher:
             if isinstance(av, (str, Path)) and str(av).strip():
                 return _norm_one(av)
 
-        edits = args_d.get("edits")
-        if isinstance(edits, list) and edits:
-            first_ed = edits[0]
-            if isinstance(first_ed, dict) and first_ed.get("path"):
-                return _norm_one(first_ed.get("path"))
+        for list_k in ("edits", "files", "items"):
+            arr = args_d.get(list_k)
+            if isinstance(arr, list) and arr:
+                first_el = arr[0]
+                if isinstance(first_el, str) and first_el.strip():
+                    return _norm_one(first_el)
+                if isinstance(first_el, dict) and (first_el.get("path") or first_el.get("file_path")):
+                    return _norm_one(first_el.get("path") or first_el.get("file_path"))
 
         if base_name in ("find_files", "search_code", "code_intel", "workspace_memory", "think", "blackboard"):
             return _norm_one("", fallback_ws=True)

@@ -22,7 +22,7 @@ import os
 from pathlib import Path
 import re
 import shutil
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
@@ -1786,6 +1786,215 @@ def read_file(
     return out
 
 
+MAX_BATCH_READ_ITEMS: int = 20
+DEFAULT_BATCH_READ_MAX_TOTAL_CHARS: int = 24000
+MAX_BATCH_READ_TOTAL_CHARS: int = 200000
+
+
+def _coerce_batch_list(raw: Any, param_name: str) -> List[Any]:
+    if isinstance(raw, str):
+        s = raw.strip()
+        if not s:
+            return []
+        try:
+            parsed = json.loads(s)
+        except Exception as exc:
+            raise ValueError(f"`{param_name}` must be a JSON array, got invalid JSON string: {exc}") from exc
+        if not isinstance(parsed, list):
+            raise ValueError(f"`{param_name}` must be a JSON array.")
+        return parsed
+    if isinstance(raw, (list, tuple)):
+        return list(raw)
+    raise ValueError(f"`{param_name}` must be a list.")
+
+
+def _extract_batch_read_multimodal_summary(blocks: Sequence[Any], req_path: str) -> Dict[str, Any]:
+    meta: Dict[str, Any] = {}
+    for blk in blocks:
+        if isinstance(blk, dict) and blk.get("type") == "text" and isinstance(blk.get("text"), str):
+            try:
+                parsed = json.loads(blk["text"])
+                if isinstance(parsed, dict):
+                    meta = dict(parsed)
+                    break
+            except Exception:
+                pass
+    if not meta:
+        meta = {"ok": True, "path": req_path}
+    meta.setdefault("ok", True)
+    meta.setdefault("path", req_path)
+    meta["multimodal_omitted"] = True
+    meta["hint"] = "Multimodal/binary content blocks are omitted in batch mode; call read_file(path=...) directly to inspect image/media blocks."
+    return meta
+
+
+def read_files_batch(
+    items: Any,
+    *,
+    max_total_chars: int = DEFAULT_BATCH_READ_MAX_TOTAL_CHARS,
+    default_start_line: int = 1,
+    default_end_line: int = 0,
+    default_max_lines: int = 800,
+    default_include_line_numbers: bool = True,
+    guard: Optional[WorkspaceGuard] = None,
+) -> Dict[str, Any]:
+    """Read multiple files/slices in one call with per-item error isolation and max-min fair-quota char budgeting."""
+    g = _default_guard(guard)
+    try:
+        item_list = _coerce_batch_list(items, "items")
+    except ValueError as exc:
+        return {"ok": False, "batch": True, "error_code": "INVALID_PARAMETER", "error": str(exc)}
+    if not item_list:
+        return {"ok": False, "batch": True, "error_code": "INVALID_PARAMETER", "error": "`items` must be a non-empty list."}
+    if len(item_list) > MAX_BATCH_READ_ITEMS:
+        return {
+            "ok": False,
+            "batch": True,
+            "error_code": "INVALID_PARAMETER",
+            "error": f"Too many batch read items ({len(item_list)}); maximum allowed is {MAX_BATCH_READ_ITEMS}.",
+        }
+
+    eff_budget = max(1000, min(int(max_total_chars or DEFAULT_BATCH_READ_MAX_TOTAL_CHARS), MAX_BATCH_READ_TOTAL_CHARS))
+    results: List[Dict[str, Any]] = []
+
+    for idx, raw_item in enumerate(item_list):
+        if isinstance(raw_item, str):
+            spec: Dict[str, Any] = {"path": raw_item}
+        elif isinstance(raw_item, Mapping):
+            spec = dict(raw_item)
+        else:
+            results.append(
+                {
+                    "ok": False,
+                    "index": idx,
+                    "path": "",
+                    "error_code": "INVALID_PARAMETER",
+                    "error": f"Batch read item[{idx}] must be a path string or object.",
+                }
+            )
+            continue
+
+        raw_p = str(spec.get("path") or spec.get("file_path") or spec.get("file") or "").strip()
+        if not raw_p:
+            results.append(
+                {
+                    "ok": False,
+                    "index": idx,
+                    "path": "",
+                    "error_code": "INVALID_PARAMETER",
+                    "error": f"`path` is required for batch read item[{idx}].",
+                }
+            )
+            continue
+
+        try:
+            res_one = read_file(
+                path=raw_p,
+                start_line=int(spec.get("start_line") if spec.get("start_line") is not None else default_start_line),
+                end_line=int(spec.get("end_line") if spec.get("end_line") is not None else default_end_line),
+                max_lines=int(spec.get("max_lines") if spec.get("max_lines") is not None else default_max_lines),
+                include_line_numbers=bool(
+                    spec.get("include_line_numbers")
+                    if spec.get("include_line_numbers") is not None
+                    else default_include_line_numbers
+                ),
+                symbol=str(spec.get("symbol") or ""),
+                pages=str(spec.get("pages") or ""),
+                render=str(spec.get("render") or "auto"),
+                guard=g,
+            )
+            if isinstance(res_one, list):
+                rec = _extract_batch_read_multimodal_summary(res_one, raw_p)
+            elif isinstance(res_one, dict):
+                rec = dict(res_one)
+            else:
+                rec = {"ok": False, "path": raw_p, "error": f"Unexpected read result type: {type(res_one).__name__}"}
+        except Exception as exc:
+            rec = {"ok": False, "path": raw_p, "error": f"{type(exc).__name__}: {exc}"}
+
+        rec["index"] = idx
+        results.append(rec)
+
+    # Apply max-min fair-quota truncation across all successful string contents so one large file never starves others
+    content_indices = [i for i, r in enumerate(results) if r.get("ok") and isinstance(r.get("content"), str)]
+    total_raw_chars = sum(len(results[i]["content"]) for i in content_indices)
+    truncated_count = 0
+
+    if content_indices and total_raw_chars > eff_budget:
+        remaining = list(content_indices)
+        rem_budget = eff_budget
+        quotas: Dict[int, int] = {}
+        while remaining:
+            share = max(1, rem_budget // len(remaining))
+            satisfied = [i for i in remaining if len(results[i]["content"]) <= share]
+            if not satisfied:
+                extra = max(0, rem_budget - share * len(remaining))
+                for pos, i in enumerate(remaining):
+                    quotas[i] = share + (1 if pos < extra else 0)
+                break
+            for i in satisfied:
+                ln = len(results[i]["content"])
+                quotas[i] = ln
+                rem_budget = max(0, rem_budget - ln)
+            remaining = [i for i in remaining if i not in quotas]
+
+        for i in content_indices:
+            rec = results[i]
+            orig_txt = rec["content"]
+            orig_len = len(orig_txt)
+            q = quotas.get(i, orig_len)
+            if orig_len <= q:
+                continue
+            cut = max(1, q)
+            snapped = orig_txt[:cut]
+            nl_pos = snapped.rfind("\n")
+            if nl_pos >= int(cut * 0.6):
+                snapped = snapped[:nl_pos]
+            kept_len = len(snapped)
+            marker = f"\n... [fair-quota truncated: kept {kept_len}/{orig_len} chars]"
+            rec["content"] = snapped + marker
+            rec["truncated"] = True
+            rec["truncated_by"] = "batch_fair_quota"
+            rec["original_chars"] = orig_len
+            rec["returned_chars"] = kept_len
+            if isinstance(rec.get("start_line"), int) and isinstance(rec.get("total_lines"), int) and rec["total_lines"] > 0:
+                kept_lines = len(snapped.splitlines())
+                if kept_lines > 0:
+                    new_end = min(rec["total_lines"], rec["start_line"] + kept_lines - 1)
+                    rec["end_line"] = new_end
+                    if new_end < rec["total_lines"]:
+                        rec["next_start_line"] = new_end + 1
+            truncated_count += 1
+
+    ok_paths: List[str] = []
+    ok_count = 0
+    error_count = 0
+    total_returned_chars = 0
+    for rec in results:
+        if rec.get("ok"):
+            ok_count += 1
+            p_str = str(rec.get("path") or "").strip()
+            if p_str:
+                ok_paths.append(p_str)
+            if isinstance(rec.get("content"), str):
+                total_returned_chars += len(rec["content"])
+        else:
+            error_count += 1
+
+    return {
+        "ok": ok_count > 0,
+        "batch": True,
+        "count": len(results),
+        "ok_count": ok_count,
+        "error_count": error_count,
+        "max_total_chars": eff_budget,
+        "total_returned_chars": total_returned_chars,
+        "truncated_count": truncated_count,
+        "paths": ok_paths,
+        "results": results,
+    }
+
+
 # ---------------------------------------------------------------------------
 # 4. `write_file`
 # ---------------------------------------------------------------------------
@@ -1896,6 +2105,341 @@ def write_file(
             res = dict(res)
             res["healed_note"] = r_info["healed_note"]
     return res
+
+
+MAX_BATCH_WRITE_ITEMS: int = 20
+
+
+def write_files_batch(
+    files: Any,
+    *,
+    atomic: bool = True,
+    default_mode: str = "overwrite",
+    default_encoding: str = "",
+    default_allow_shrink: bool = False,
+    default_overwrite_unread: bool = False,
+    default_check_syntax: bool = True,
+    default_overwrite: bool = True,
+    default_legacy_disallow_overwrite: bool = False,
+    strict_shrink_guard: Optional[bool] = None,
+    guard: Optional[WorkspaceGuard] = None,
+) -> Dict[str, Any]:
+    """Write multiple files in one call with optional two-phase atomic commit & automatic rollback on failure."""
+    g = _default_guard(guard)
+    try:
+        file_list = _coerce_batch_list(files, "files")
+    except ValueError as exc:
+        return {"ok": False, "batch": True, "atomic": bool(atomic), "error_code": "INVALID_PARAMETER", "error": str(exc)}
+    if not file_list:
+        return {
+            "ok": False,
+            "batch": True,
+            "atomic": bool(atomic),
+            "error_code": "INVALID_PARAMETER",
+            "error": "`files` must be a non-empty list.",
+        }
+    if len(file_list) > MAX_BATCH_WRITE_ITEMS:
+        return {
+            "ok": False,
+            "batch": True,
+            "atomic": bool(atomic),
+            "error_code": "INVALID_PARAMETER",
+            "error": f"Too many batch write items ({len(file_list)}); maximum allowed is {MAX_BATCH_WRITE_ITEMS}.",
+        }
+
+    # Normalize & validate entries upfront
+    parsed_items: List[Dict[str, Any]] = []
+    for idx, raw_item in enumerate(file_list):
+        if not isinstance(raw_item, Mapping):
+            return {
+                "ok": False,
+                "batch": True,
+                "atomic": bool(atomic),
+                "rolled_back_all": bool(atomic),
+                "failed_index": idx,
+                "error_code": "INVALID_PARAMETER",
+                "error": f"Batch write item[{idx}] must be an object with `path` and `content`.",
+            }
+        raw_p = str(raw_item.get("path") or raw_item.get("file_path") or "").strip()
+        if not raw_p:
+            return {
+                "ok": False,
+                "batch": True,
+                "atomic": bool(atomic),
+                "rolled_back_all": bool(atomic),
+                "failed_index": idx,
+                "error_code": "INVALID_PARAMETER",
+                "error": f"`path` is required for batch write item[{idx}].",
+            }
+        if "content" in raw_item:
+            raw_content = raw_item.get("content")
+        elif "text" in raw_item:
+            raw_content = raw_item.get("text")
+        else:
+            return {
+                "ok": False,
+                "batch": True,
+                "atomic": bool(atomic),
+                "rolled_back_all": bool(atomic),
+                "failed_index": idx,
+                "failed_path": raw_p,
+                "error_code": "INVALID_PARAMETER",
+                "error": f"`content` is required for batch write item[{idx}] (`{raw_p}`).",
+            }
+        if not isinstance(raw_content, str):
+            return {
+                "ok": False,
+                "batch": True,
+                "atomic": bool(atomic),
+                "rolled_back_all": bool(atomic),
+                "failed_index": idx,
+                "failed_path": raw_p,
+                "error_code": "INVALID_PARAMETER",
+                "error": f"`content` must be a string for batch write item[{idx}] (`{raw_p}`).",
+            }
+        eff_mode = str(raw_item.get("mode") if raw_item.get("mode") is not None else default_mode or "overwrite").strip().lower()
+        if eff_mode not in ("overwrite", "append", "append_base64"):
+            return {
+                "ok": False,
+                "batch": True,
+                "atomic": bool(atomic),
+                "rolled_back_all": bool(atomic),
+                "failed_index": idx,
+                "failed_path": raw_p,
+                "error_code": "INVALID_PARAMETER",
+                "error": f"Invalid mode `{eff_mode}` for batch write item[{idx}]: expected 'overwrite', 'append', or 'append_base64'.",
+            }
+        parsed_items.append(
+            {
+                "index": idx,
+                "raw_path": raw_p,
+                "content": raw_content,
+                "mode": eff_mode,
+                "encoding": str(raw_item.get("encoding") if raw_item.get("encoding") is not None else default_encoding or ""),
+                "allow_shrink": bool(raw_item.get("allow_shrink") if raw_item.get("allow_shrink") is not None else default_allow_shrink),
+                "overwrite_unread": bool(
+                    raw_item.get("overwrite_unread") if raw_item.get("overwrite_unread") is not None else default_overwrite_unread
+                ),
+                "expected_sha256": str(raw_item.get("expected_sha256") or ""),
+                "check_syntax": bool(raw_item.get("check_syntax") if raw_item.get("check_syntax") is not None else default_check_syntax),
+                "overwrite": bool(raw_item.get("overwrite") if raw_item.get("overwrite") is not None else default_overwrite),
+            }
+        )
+
+    if not atomic:
+        results_na: List[Dict[str, Any]] = []
+        ok_paths_na: List[str] = []
+        ok_count_na = 0
+        err_count_na = 0
+        for item in parsed_items:
+            res_one = write_file(
+                path=item["raw_path"],
+                content=item["content"],
+                mode=item["mode"],
+                allow_shrink=item["allow_shrink"],
+                overwrite_unread=item["overwrite_unread"],
+                expected_sha256=item["expected_sha256"],
+                check_syntax=item["check_syntax"],
+                overwrite=item["overwrite"],
+                _legacy_disallow_overwrite=default_legacy_disallow_overwrite,
+                encoding=item["encoding"],
+                strict_shrink_guard=strict_shrink_guard,
+                guard=g,
+            )
+            rec = dict(res_one)
+            rec["index"] = item["index"]
+            results_na.append(rec)
+            if rec.get("ok"):
+                ok_count_na += 1
+                p_s = str(rec.get("path") or item["raw_path"]).strip()
+                if p_s and p_s not in ok_paths_na:
+                    ok_paths_na.append(p_s)
+            else:
+                err_count_na += 1
+        return {
+            "ok": err_count_na == 0,
+            "batch": True,
+            "atomic": False,
+            "count": len(results_na),
+            "ok_count": ok_count_na,
+            "error_count": err_count_na,
+            "files_written": ok_count_na,
+            "paths": ok_paths_na,
+            "results": results_na,
+        }
+
+    # Phase 1: resolve & authorize every target path before touching disk
+    resolved_items: List[Tuple[Path, Dict[str, Any]]] = []
+    unique_paths: List[Path] = []
+    for item in parsed_items:
+        idx = item["index"]
+        r_info = heal_and_resolve_path(item["raw_path"], g, mode="write", must_exist=False, tool_name="write_file")
+        if not r_info["ok"]:
+            err_d = {k: (str(v) if isinstance(v, Path) else v) for k, v in r_info.items() if v is not None}
+            err_d.update(
+                {
+                    "ok": False,
+                    "batch": True,
+                    "atomic": True,
+                    "rolled_back_all": True,
+                    "failed_index": idx,
+                    "failed_path": item["raw_path"],
+                }
+            )
+            return err_d
+        fp_c: Path = r_info["path"]
+        fp_c, lnk_err = _resolve_authorized_link_target(fp_c, g, mode="write", tool_name="write_file")
+        if lnk_err is not None:
+            return {
+                **lnk_err,
+                "batch": True,
+                "atomic": True,
+                "rolled_back_all": True,
+                "failed_index": idx,
+                "failed_path": str(fp_c),
+            }
+        resolved_items.append((fp_c, item))
+        if fp_c not in unique_paths:
+            unique_paths.append(fp_c)
+
+    # Phase 2: acquire MultiFileLock, snapshot pre-batch state, commit sequentially with full rollback on any failure
+    with MultiFileLock(unique_paths):
+        pre_state: Dict[Path, Tuple[bool, Optional[bytes]]] = {}
+        for idx, (fp_c, _item) in enumerate(resolved_items):
+            if fp_c in pre_state:
+                continue
+            pre_lk = check_office_or_os_file_lock(fp_c, for_write=True)
+            if pre_lk is not None:
+                return {
+                    **pre_lk,
+                    "batch": True,
+                    "atomic": True,
+                    "rolled_back_all": True,
+                    "failed_index": idx,
+                    "failed_path": str(fp_c),
+                }
+            existed = fp_c.exists() and fp_c.is_file()
+            orig_b: Optional[bytes] = None
+            if existed:
+                try:
+                    orig_b = fp_c.read_bytes()
+                except OSError as exc:
+                    lk = check_office_or_os_file_lock(fp_c, exc=exc, for_write=True)
+                    if lk is not None:
+                        return {
+                            **lk,
+                            "batch": True,
+                            "atomic": True,
+                            "rolled_back_all": True,
+                            "failed_index": idx,
+                            "failed_path": str(fp_c),
+                        }
+                    return {
+                        "ok": False,
+                        "batch": True,
+                        "atomic": True,
+                        "rolled_back_all": True,
+                        "failed_index": idx,
+                        "failed_path": str(fp_c),
+                        "error": f"{type(exc).__name__}: {exc}",
+                    }
+            pre_state[fp_c] = (existed, orig_b)
+
+        committed_paths: List[Path] = []
+        undo_push_counts: Dict[Path, int] = {}
+        results_ok: List[Dict[str, Any]] = []
+
+        def _rollback_committed() -> None:
+            for rp in reversed(committed_paths):
+                existed_before, orig_bytes = pre_state.get(rp, (False, None))
+                with contextlib.suppress(Exception):
+                    if existed_before and orig_bytes is not None:
+                        _call_with_ws_roots(
+                            atomic_validate_and_replace,
+                            rp,
+                            orig_bytes,
+                            guard=g,
+                            target_path=rp,
+                            enforce_syntax=False,
+                            save_snapshot=False,
+                            workspace_root=_matching_ws_root(rp, g),
+                        )
+                    else:
+                        if rp.exists() or rp.is_symlink():
+                            rp.unlink()
+                for _ in range(undo_push_counts.get(rp, 0)):
+                    with contextlib.suppress(Exception):
+                        _call_with_ws_roots(
+                            pop_latest_undo_entry_quiet,
+                            rp,
+                            guard=g,
+                            target_path=rp,
+                            workspace_root=_matching_ws_root(rp, g),
+                        )
+
+        for fp_c, item in resolved_items:
+            idx = item["index"]
+            try:
+                res_one = write_file(
+                    path=fp_c,
+                    content=item["content"],
+                    mode=item["mode"],
+                    allow_shrink=item["allow_shrink"],
+                    overwrite_unread=item["overwrite_unread"],
+                    expected_sha256=item["expected_sha256"],
+                    check_syntax=item["check_syntax"],
+                    overwrite=item["overwrite"],
+                    _legacy_disallow_overwrite=default_legacy_disallow_overwrite,
+                    encoding=item["encoding"],
+                    strict_shrink_guard=strict_shrink_guard,
+                    guard=g,
+                )
+            except BaseException as exc:
+                _rollback_committed()
+                return {
+                    "ok": False,
+                    "batch": True,
+                    "atomic": True,
+                    "rolled_back_all": True,
+                    "failed_index": idx,
+                    "failed_path": str(fp_c),
+                    "error": f"Write failed on `{fp_c.name}` ({type(exc).__name__}: {exc}); rolled back all files.",
+                }
+
+            if not res_one.get("ok"):
+                _rollback_committed()
+                err_out = dict(res_one)
+                err_out.update(
+                    {
+                        "ok": False,
+                        "batch": True,
+                        "atomic": True,
+                        "rolled_back_all": True,
+                        "failed_index": idx,
+                        "failed_path": str(fp_c),
+                    }
+                )
+                return err_out
+
+            if fp_c not in committed_paths:
+                committed_paths.append(fp_c)
+            if res_one.get("undo_snapshot") or not pre_state[fp_c][0]:
+                undo_push_counts[fp_c] = undo_push_counts.get(fp_c, 0) + 1
+            rec = dict(res_one)
+            rec["index"] = idx
+            results_ok.append(rec)
+
+        return {
+            "ok": True,
+            "batch": True,
+            "atomic": True,
+            "count": len(results_ok),
+            "ok_count": len(results_ok),
+            "error_count": 0,
+            "files_written": len(unique_paths),
+            "paths": [str(p) for p in unique_paths],
+            "results": results_ok,
+        }
 
 
 # ---------------------------------------------------------------------------

@@ -10,11 +10,14 @@ Strictly depends only on Python >=3.9 stdlib, `cosmos_mcp.core`,
 and sibling `core_tools.{path_heal,workspace_memory}`.
 """
 
+import asyncio
 import getpass
+import json
 from pathlib import Path
 import platform
 import shutil
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+import time
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from cosmos_mcp.core.guard import WorkspaceGuard, get_active_session_confinement, normalize_tier
 from cosmos_mcp.core.multimodal import get_multimodal_capabilities
@@ -101,7 +104,7 @@ def enrich_bg_dual_keys(payload: Dict[str, Any]) -> Dict[str, Any]:
         out.setdefault("log_tail", "")
         out.setdefault("tail", "")
 
-    for list_key in ("jobs", "active_jobs", "recent_jobs"):
+    for list_key in ("jobs", "active_jobs", "recent_jobs", "results"):
         if isinstance(out.get(list_key), list):
             norm_jobs: List[Dict[str, Any]] = []
             for jb in out[list_key]:
@@ -208,6 +211,197 @@ async def run_command(
     return res
 
 
+MAX_BATCH_COMMANDS: int = 8
+
+
+def _coerce_commands_list(raw: Any) -> List[Any]:
+    if isinstance(raw, str):
+        s = raw.strip()
+        if not s:
+            return []
+        try:
+            parsed = json.loads(s)
+        except Exception as exc:
+            raise ValueError(f"`commands` must be a JSON array, got invalid JSON string: {exc}") from exc
+        if not isinstance(parsed, list):
+            raise ValueError("`commands` must be a JSON array.")
+        return parsed
+    if isinstance(raw, (list, tuple)):
+        return list(raw)
+    raise ValueError("`commands` must be a list.")
+
+
+async def run_commands_batch(
+    commands: Any,
+    *,
+    mode: str = "parallel",
+    fail_fast: bool = True,
+    default_cwd: Union[Path, str] = "",
+    default_timeout_seconds: float = 90.0,
+    default_sync_wait_cap_sec: Optional[float] = None,
+    max_mem_mb: Optional[int] = None,
+    proc_mgr: Optional[ProcessManager] = None,
+    guard: Optional[WorkspaceGuard] = None,
+) -> Dict[str, Any]:
+    """Execute multiple commands concurrently (`parallel`) or in order (`sequential` with `fail_fast`)."""
+    g = _default_guard(guard, proc_mgr)
+    pm = _default_proc_mgr(proc_mgr, g)
+
+    try:
+        cmd_list = _coerce_commands_list(commands)
+    except ValueError as exc:
+        return {"ok": False, "batch": True, "error_code": "INVALID_PARAMETER", "error": str(exc)}
+
+    if not cmd_list:
+        return {"ok": False, "batch": True, "error_code": "INVALID_PARAMETER", "error": "`commands` must be a non-empty list."}
+    if len(cmd_list) > MAX_BATCH_COMMANDS:
+        return {
+            "ok": False,
+            "batch": True,
+            "error_code": "INVALID_PARAMETER",
+            "error": f"Too many batch commands ({len(cmd_list)}); maximum allowed is {MAX_BATCH_COMMANDS}.",
+        }
+
+    eff_mode = str(mode or "parallel").strip().lower()
+    if eff_mode not in ("parallel", "sequential"):
+        return {
+            "ok": False,
+            "batch": True,
+            "error_code": "INVALID_PARAMETER",
+            "error": f"Invalid batch execution mode `{mode}`; expected 'parallel' or 'sequential'.",
+        }
+
+    specs: List[Dict[str, Any]] = []
+    for idx, raw_entry in enumerate(cmd_list):
+        if isinstance(raw_entry, str):
+            specs.append(
+                {
+                    "index": idx,
+                    "id": f"cmd_{idx + 1}",
+                    "command": raw_entry,
+                    "cwd": default_cwd,
+                    "timeout_seconds": float(default_timeout_seconds or 90.0),
+                    "sync_wait_cap_sec": default_sync_wait_cap_sec,
+                }
+            )
+        elif isinstance(raw_entry, Mapping):
+            cid = str(raw_entry.get("id") or raw_entry.get("name") or f"cmd_{idx + 1}").strip()
+            cmd_str = str(raw_entry.get("command") or raw_entry.get("cmd") or "")
+            item_cwd = raw_entry.get("cwd")
+            if item_cwd is None or str(item_cwd).strip() == "":
+                item_cwd = raw_entry.get("workdir")
+            if item_cwd is None or str(item_cwd).strip() == "":
+                item_cwd = default_cwd
+            item_timeout = raw_entry.get("timeout_seconds")
+            eff_to = float(item_timeout) if item_timeout is not None else float(default_timeout_seconds or 90.0)
+            item_cap = raw_entry.get("sync_wait_cap_sec")
+            eff_cap = float(item_cap) if item_cap is not None else default_sync_wait_cap_sec
+            specs.append(
+                {
+                    "index": idx,
+                    "id": cid,
+                    "command": cmd_str,
+                    "cwd": item_cwd,
+                    "timeout_seconds": eff_to,
+                    "sync_wait_cap_sec": eff_cap,
+                }
+            )
+        else:
+            return {
+                "ok": False,
+                "batch": True,
+                "error_code": "INVALID_PARAMETER",
+                "error": f"Batch command item[{idx}] must be a command string or object.",
+            }
+
+    t0 = time.monotonic()
+
+    async def _run_one(sp: Dict[str, Any]) -> Dict[str, Any]:
+        res = await run_command(
+            command=sp["command"],
+            cwd=sp["cwd"],
+            timeout_seconds=sp["timeout_seconds"],
+            sync_wait_cap_sec=sp["sync_wait_cap_sec"],
+            max_mem_mb=max_mem_mb,
+            proc_mgr=pm,
+            guard=g,
+        )
+        out = dict(res)
+        out["index"] = sp["index"]
+        out["id"] = sp["id"]
+        out["command"] = sp["command"]
+        if sp["cwd"]:
+            out.setdefault("cwd", str(sp["cwd"]))
+        return out
+
+    def _item_passed(r: Mapping[str, Any]) -> bool:
+        if r.get("promoted_to_background"):
+            return bool(r.get("ok", True))
+        return bool(r.get("ok")) and int(r.get("exit_code", 0) or 0) == 0
+
+    results: List[Dict[str, Any]] = []
+    if eff_mode == "parallel":
+        gathered = await asyncio.gather(*(_run_one(sp) for sp in specs), return_exceptions=True)
+        for sp, item_res in zip(specs, gathered):
+            if isinstance(item_res, BaseException):
+                results.append(
+                    {
+                        "ok": False,
+                        "index": sp["index"],
+                        "id": sp["id"],
+                        "command": sp["command"],
+                        "exit_code": -1,
+                        "error": f"{type(item_res).__name__}: {item_res}",
+                    }
+                )
+            else:
+                results.append(item_res)
+    else:
+        aborted = False
+        for sp in specs:
+            if aborted:
+                results.append(
+                    {
+                        "ok": False,
+                        "skipped": True,
+                        "skip_reason": "fail_fast",
+                        "index": sp["index"],
+                        "id": sp["id"],
+                        "command": sp["command"],
+                        "exit_code": None,
+                        "stdout": "",
+                        "stderr": "",
+                    }
+                )
+                continue
+            item_res = await _run_one(sp)
+            results.append(item_res)
+            if fail_fast and not _item_passed(item_res):
+                aborted = True
+
+    total_ms = int(round((time.monotonic() - t0) * 1000))
+    passed_count = sum(1 for r in results if not r.get("skipped") and _item_passed(r))
+    skipped_count = sum(1 for r in results if r.get("skipped"))
+    promoted_count = sum(1 for r in results if r.get("promoted_to_background"))
+    failed_count = len(results) - passed_count - skipped_count
+    all_passed = failed_count == 0 and skipped_count == 0
+
+    return {
+        "ok": all_passed,
+        "batch": True,
+        "mode": eff_mode,
+        "fail_fast": bool(fail_fast) if eff_mode == "sequential" else False,
+        "all_passed": all_passed,
+        "count": len(results),
+        "passed_count": passed_count,
+        "failed_count": failed_count,
+        "skipped_count": skipped_count,
+        "promoted_count": promoted_count,
+        "duration_ms": total_ms,
+        "results": results,
+    }
+
+
 async def run_python(
     code: str,
     cwd: Union[Path, str] = "",
@@ -261,6 +455,8 @@ def bg_command(
     max_ttl_seconds: Union[int, str] = DEFAULT_BG_MAX_TTL_SECONDS,
     python_path: str = "",
     *,
+    job_ids: Optional[Sequence[str]] = None,
+    wait_mode: str = "all",
     venv: str = "",
     conda_env: str = "",
     policy: Optional[Any] = None,
@@ -270,15 +466,15 @@ def bg_command(
 ) -> Dict[str, Any]:
     """
     Manage detached background jobs (`start|status|wait|list|kill`).
-    Supports `job_id='latest'`, `max_ttl_seconds=14400`, `python_path` (`venv`/`conda_env`),
-    and returns both `log_path`/`log_file` and `tail`/`log_tail` dual keys.
+    Supports `job_id='latest'`, multi-job `job_ids` + `wait_mode='any'|'all'`, `max_ttl_seconds=14400`,
+    `python_path` (`venv`/`conda_env`), and returns both `log_path`/`log_file` and `tail`/`log_tail` dual keys.
     """
     g = _default_guard(guard, proc_mgr)
     pm = _default_proc_mgr(proc_mgr, g)
     eff_pol = _resolve_effective_policy(policy, policy_getter, pm, g)
 
     raw_act = (action or "").strip().lower()
-    if (not raw_act or raw_act == "list") and (command or "").strip() and not (job_id or "").strip():
+    if (not raw_act or raw_act == "list") and (command or "").strip() and not (job_id or "").strip() and not job_ids:
         eff_act = "start"
     else:
         eff_act = raw_act or "list"
@@ -307,6 +503,8 @@ def bg_command(
         wait_seconds=max(0.0, float(wait_seconds or 0.0)),
         max_ttl_seconds=eff_ttl,
         python_path=python_path,
+        job_ids=job_ids,
+        wait_mode=wait_mode,
         venv=venv,
         conda_env=conda_env,
         policy=eff_pol,

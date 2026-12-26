@@ -45,7 +45,14 @@ from cosmos_mcp.core.contracts import (
     ToolSpec,
 )
 from cosmos_mcp.core.fs_io import encode_with_detected_encoding
-from cosmos_mcp.core.guard import WorkspaceGuard, _READONLY_CALL_CTX, normalize_tier
+from cosmos_mcp.core.guard import (
+    ERR_SESSION_READONLY_LOCKED,
+    ERR_SESSION_SHELL_DISABLED,
+    WorkspaceGuard,
+    _READONLY_CALL_CTX,
+    get_active_session_confinement,
+    normalize_tier,
+)
 from cosmos_mcp.core.path_heal import is_link_or_junction
 from cosmos_mcp.core.proc import ProcessManager
 from cosmos_mcp.protocol.dispatcher import get_active_dispatcher
@@ -259,6 +266,49 @@ _EDIT_CHUNK_SCHEMA: Dict[str, Any] = {
         "replace_all": _prop("boolean"),
         "expected_sha256": _prop("string"),
     },
+}
+
+_READ_BATCH_ITEM_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "path": _prop("string", "Target file path"),
+        "start_line": _prop("integer", "1-based start line or negative tail count", default=1),
+        "end_line": _prop("integer", "1-based inclusive end line (0 = auto)", default=0),
+        "max_lines": _prop("integer", "Max lines for this file", default=800),
+        "include_line_numbers": _prop("boolean", "Prefix 1-based line numbers", default=True),
+        "symbol": _prop("string", "Optional symbol name to slice", default=""),
+        "pages": _prop("string", "Optional PDF page range", default=""),
+        "render": _prop("string", "Document render mode ('auto'|'text'|'image'|'pdf')", default="auto"),
+    },
+    "required": ["path"],
+}
+
+_WRITE_BATCH_ITEM_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "path": _prop("string", "Target file path"),
+        "content": _prop("string", "File text or Base64 payload"),
+        "mode": _prop("string", "overwrite|append|append_base64", enum=["overwrite", "append", "append_base64"], default="overwrite"),
+        "encoding": _prop("string", "Optional text encoding or 'base64'", default=""),
+        "allow_shrink": _prop("boolean", "Suppress >50% shrink guard", default=False),
+        "overwrite_unread": _prop("boolean", "Suppress unread-file overwrite guard", default=False),
+        "expected_sha256": _prop("string", "Optional optimistic lock SHA256", default=""),
+        "check_syntax": _prop("boolean", "Run staged syntax precheck", default=True),
+        "overwrite": _prop("boolean", "Allow overwriting existing file", default=True),
+    },
+    "required": ["path", "content"],
+}
+
+_COMMAND_BATCH_ITEM_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "id": _prop("string", "Optional label for this command"),
+        "command": _prop("string", "Shell command to execute"),
+        "cwd": _prop("string", "Optional working directory override", default=""),
+        "timeout_seconds": _prop("number", "Optional timeout override in seconds", default=90.0),
+        "sync_wait_cap_sec": _prop("number", "Optional foreground wait cap before background promotion"),
+    },
+    "required": ["command"],
 }
 
 
@@ -967,7 +1017,7 @@ def build_core_tools(
         return res
 
     async def _h_read_file(
-        path: str,
+        path: str = "",
         start_line: int = 1,
         end_line: int = 0,
         max_lines: int = 800,
@@ -981,10 +1031,29 @@ def build_core_tools(
         fps: float = 0.0,
         cell_index: Optional[int] = None,
         extract_media_index: Optional[int] = None,
+        items: Any = None,
+        max_total_chars: int = 24000,
         caller: str = "",
         **extra_mm_kwargs: Any,
     ) -> Any:
         _ = caller
+        if items is not None and items != "":
+            return await asyncio.to_thread(
+                file_ops.read_files_batch,
+                items,
+                max_total_chars=int(max_total_chars or 24000),
+                default_start_line=start_line,
+                default_end_line=end_line,
+                default_max_lines=max_lines,
+                default_include_line_numbers=include_line_numbers,
+                guard=g,
+            )
+        if not str(path or "").strip():
+            return {
+                "ok": False,
+                "error_code": "INVALID_PARAMETER",
+                "error": "Provide either `path` or non-empty `items` for read_file.",
+            }
         read_kw: Dict[str, Any] = {
             "path": path,
             "start_line": start_line,
@@ -1020,8 +1089,8 @@ def build_core_tools(
         )
 
     async def _h_write_file(
-        path: str,
-        content: str,
+        path: str = "",
+        content: str = "",
         mode: str = "overwrite",
         encoding: str = "",
         allow_shrink: bool = False,
@@ -1030,11 +1099,38 @@ def build_core_tools(
         check_syntax: bool = True,
         overwrite: bool = True,
         _legacy_disallow_overwrite: bool = False,
+        files: Any = None,
+        atomic: bool = True,
         caller: str = "",
         **extra_mm_kwargs: Any,
     ) -> Dict[str, Any]:
         pol_obj_live = policy if policy is not None else (getattr(g, "policy", None) or getattr(pm, "policy", None))
         strict_shrink_live = bool(getattr(pol_obj_live, "strict_shrink_guard", False)) if pol_obj_live is not None else False
+        if files is not None and files != "":
+            res_batch = await asyncio.to_thread(
+                file_ops.write_files_batch,
+                files,
+                atomic=bool(atomic),
+                default_mode=mode,
+                default_encoding=(encoding or "").strip(),
+                default_allow_shrink=bool(allow_shrink),
+                default_overwrite_unread=bool(overwrite_unread),
+                default_check_syntax=bool(check_syntax),
+                default_overwrite=bool(overwrite),
+                default_legacy_disallow_overwrite=bool(_legacy_disallow_overwrite),
+                strict_shrink_guard=strict_shrink_live,
+                guard=g,
+            )
+            if isinstance(res_batch, dict) and res_batch.get("ok"):
+                for p_w in res_batch.get("paths") or []:
+                    _log_edit_activity("write_file", str(p_w), f"write_file:batch:{mode}", caller)
+            return res_batch
+        if not str(path or "").strip():
+            return {
+                "ok": False,
+                "error_code": "INVALID_PARAMETER",
+                "error": "Provide either `path` + `content` or non-empty `files` for write_file.",
+            }
         call_kw: Dict[str, Any] = {
             "path": path,
             "content": content,
@@ -1087,10 +1183,133 @@ def build_core_tools(
         edits: Any = None,
         expected_sha256: str = "",
         check_syntax: bool = True,
+        verify_command: str = "",
+        verify_cwd: str = "",
+        verify_timeout_seconds: float = 45.0,
+        rollback_on_fail: bool = True,
         caller: str = "",
     ) -> Dict[str, Any]:
         clean_patch = str(patch_text or "").strip()
         clean_ins_sym = str(insert_after_symbol or "").strip()
+        clean_verify = str(verify_command or "").strip()
+        resolved_verify_cwd = ""
+
+        if clean_verify:
+            pol_v = _effective_policy()
+            cur_tier_v = normalize_tier(str(pol_v.get("tier") or g.tier))
+            if cur_tier_v in ("L1", "L2"):
+                return {
+                    "ok": False,
+                    "blocked_by_guardrail": True,
+                    "error_code": "ERR_TIER_DENIED",
+                    "error": (
+                        f"[GUARD TIER POLICY]: Tier {cur_tier_v} prohibits running `verify_command` in edit_file "
+                        "(command execution requires L3 or L4)."
+                    ),
+                }
+            conf_v = get_active_session_confinement()
+            if conf_v is not None:
+                sid_v = str(conf_v.get("session_id") or "current")
+                if str(conf_v.get("max_tier") or "inherit").strip().lower() == "readonly":
+                    return {
+                        "ok": False,
+                        "blocked_by_guardrail": True,
+                        "error_code": ERR_SESSION_READONLY_LOCKED,
+                        "error": f"[SESSION READONLY LOCK] ({ERR_SESSION_READONLY_LOCKED}): Session `{sid_v}` prohibits `verify_command`.",
+                    }
+                if not bool(conf_v.get("allow_native_shell", True)):
+                    return {
+                        "ok": False,
+                        "blocked_by_guardrail": True,
+                        "error_code": ERR_SESSION_SHELL_DISABLED,
+                        "error": (
+                            f"[SESSION SHELL DISABLED] ({ERR_SESSION_SHELL_DISABLED}): Native shell execution "
+                            f"(`verify_command`) is disabled for session `{sid_v}`."
+                        ),
+                    }
+            resolved_vcwd_cand, vcwd_err = exec_ops._resolve_exec_cwd(verify_cwd, g, pm, "edit_file")
+            if vcwd_err is not None or resolved_vcwd_cand is None:
+                return vcwd_err or {"ok": False, "error": "Failed to resolve `verify_cwd`."}
+            resolved_verify_cwd = resolved_vcwd_cand
+            blocked_v = g.check_destructive_command(clean_verify, cwd=resolved_verify_cwd)
+            if blocked_v:
+                return {"ok": False, "blocked_by_guardrail": True, "error": blocked_v}
+
+        async def _post_edit_verify(edit_res: Dict[str, Any]) -> Dict[str, Any]:
+            if not clean_verify or not isinstance(edit_res, dict) or not edit_res.get("ok"):
+                return edit_res
+            v_timeout = max(5.0, min(float(verify_timeout_seconds or 45.0), 120.0))
+            v_res = await exec_ops.run_command(
+                command=clean_verify,
+                cwd=resolved_verify_cwd,
+                timeout_seconds=v_timeout,
+                proc_mgr=pm,
+                guard=g,
+            )
+            v_passed = (
+                bool(v_res.get("ok"))
+                and int(v_res.get("exit_code", 0) or 0) == 0
+                and not v_res.get("promoted_to_background")
+            )
+            out_v = dict(edit_res)
+            out_v["verify"] = v_res
+            out_v["verify_passed"] = v_passed
+            if v_passed:
+                return out_v
+
+            out_v["ok"] = False
+            if rollback_on_fail:
+                touched_paths: List[str] = []
+                trashed_ids: List[str] = []
+                if isinstance(out_v.get("changes"), list):
+                    for ch_item in out_v["changes"]:
+                        if isinstance(ch_item, dict):
+                            if str(ch_item.get("operation") or "").lower() == "delete" and ch_item.get("trash_id"):
+                                trashed_ids.append(str(ch_item["trash_id"]))
+                            else:
+                                cp = str(ch_item.get("path") or "").strip()
+                                if cp and cp not in touched_paths:
+                                    touched_paths.append(cp)
+                if isinstance(out_v.get("results"), list):
+                    for r_item in out_v["results"]:
+                        if isinstance(r_item, dict) and r_item.get("path"):
+                            rp = str(r_item["path"]).strip()
+                            if rp and rp not in touched_paths:
+                                touched_paths.append(rp)
+                if not touched_paths and out_v.get("path"):
+                    touched_paths.append(str(out_v["path"]).strip())
+
+                rolled_back: List[str] = []
+                rb_errors: List[str] = []
+                for tp in reversed(touched_paths):
+                    u_res = await asyncio.to_thread(file_ops.undo_edit, path=tp, action="undo", guard=g)
+                    if isinstance(u_res, dict) and u_res.get("ok"):
+                        rolled_back.append(tp)
+                    else:
+                        rb_errors.append(f"{tp}: {(u_res or {}).get('error', 'undo failed')}")
+                for tid in reversed(trashed_ids):
+                    rt_res = await asyncio.to_thread(file_ops.restore_trash, trash_id=tid, guard=g)
+                    if isinstance(rt_res, dict) and rt_res.get("ok"):
+                        rolled_back.append(str(rt_res.get("restored_path") or tid))
+                    else:
+                        rb_errors.append(f"trash:{tid}: {(rt_res or {}).get('error', 'restore failed')}")
+
+                out_v["rolled_back_on_verify_fail"] = True
+                out_v["auto_rolled_back"] = len(rb_errors) == 0 and len(rolled_back) > 0
+                out_v["rolled_back_all"] = len(rb_errors) == 0
+                out_v["rolled_back_paths"] = rolled_back
+                if rb_errors:
+                    out_v["rollback_errors"] = rb_errors
+                out_v["error"] = (
+                    f"Verification command failed (exit_code={v_res.get('exit_code')}); "
+                    f"rolled back {len(rolled_back)} modified file(s)."
+                )
+            else:
+                out_v["rolled_back_on_verify_fail"] = False
+                out_v["error"] = (
+                    f"Edit succeeded, but verification command failed (exit_code={v_res.get('exit_code')})."
+                )
+            return out_v
 
         if clean_patch and not _accepts_kwarg(file_ops.edit_file, "patch_text"):
             eff_patch = clean_patch
@@ -1125,6 +1344,7 @@ def build_core_tools(
                 check_syntax=bool(check_syntax),
                 guard=g,
             )
+            res = await _post_edit_verify(res)
             if isinstance(res, dict) and res.get("ok"):
                 _log_edit_activity("edit_file", str(path or base_ws), "edit_file:patch_text", caller)
             return res
@@ -1139,6 +1359,7 @@ def build_core_tools(
                 check_syntax=bool(check_syntax),
                 guard=g,
             )
+            res = await _post_edit_verify(res)
             if isinstance(res, dict) and res.get("ok"):
                 _log_edit_activity("edit_file", str(res.get("path") or path), f"insert_after_symbol:{clean_ins_sym}", caller)
             return res
@@ -1161,6 +1382,7 @@ def build_core_tools(
         if clean_ins_sym and _accepts_kwarg(file_ops.edit_file, "insert_after_symbol"):
             edit_kw["insert_after_symbol"] = clean_ins_sym
         res = await asyncio.to_thread(file_ops.edit_file, **edit_kw)
+        res = await _post_edit_verify(res)
         if res.get("ok"):
             _log_edit_activity("edit_file", str(res.get("path") or path), "edit_file", caller)
         return res
@@ -1213,13 +1435,37 @@ def build_core_tools(
         return res
 
     async def _h_run_command(
-        command: str,
+        command: str = "",
         cwd: str = "",
         timeout_seconds: float = 90.0,
         sync_wait_cap_sec: Optional[float] = None,
+        commands: Any = None,
+        mode: str = "parallel",
+        fail_fast: bool = True,
         caller: str = "",
     ) -> Dict[str, Any]:
         _ = caller
+        if commands is not None and commands != "":
+            return await exec_ops.run_commands_batch(
+                commands=commands,
+                mode=mode,
+                fail_fast=bool(fail_fast),
+                default_cwd=cwd,
+                default_timeout_seconds=timeout_seconds,
+                default_sync_wait_cap_sec=sync_wait_cap_sec,
+                proc_mgr=pm,
+                guard=g,
+            )
+        if not str(command or "").strip():
+            return {
+                "ok": False,
+                "exit_code": -1,
+                "duration_ms": 0,
+                "stdout": "",
+                "stderr": "",
+                "error_code": "INVALID_PARAMETER",
+                "error": "Provide either `command` or non-empty `commands` for run_command.",
+            }
         return await exec_ops.run_command(
             command=command,
             cwd=cwd,
@@ -1260,6 +1506,8 @@ def build_core_tools(
         action: str = "list",
         command: str = "",
         job_id: str = "",
+        job_ids: Optional[List[str]] = None,
+        wait_mode: str = "all",
         cwd: str = "",
         wait_seconds: float = 0.0,
         tail_lines: int = 80,
@@ -1276,7 +1524,11 @@ def build_core_tools(
         pol = _effective_policy()
         cur_tier = normalize_tier(str(pol.get("tier") or g.tier))
         raw_act = (action or "").strip().lower()
-        eff_act = "start" if ((not raw_act or raw_act == "list") and (command or "").strip() and not (job_id or "").strip()) else (raw_act or "list")
+        eff_act = (
+            "start"
+            if ((not raw_act or raw_act == "list") and (command or "").strip() and not (job_id or "").strip() and not job_ids)
+            else (raw_act or "list")
+        )
         is_ro_endpoint = bool(status_ro_var.get())
         try:
             from cosmos_mcp.protocol.transport import _REQUEST_TRANSPORT_CTX
@@ -1336,6 +1588,8 @@ def build_core_tools(
             "action": action,
             "command": command,
             "job_id": job_id,
+            "job_ids": job_ids,
+            "wait_mode": wait_mode,
             "cwd": cwd,
             "wait_seconds": wait_seconds,
             "tail_lines": tail_lines,
@@ -1869,14 +2123,25 @@ def build_core_tools(
             handler=_h_read_file,
             safety_band=SafetyBand.READONLY,
             title="Read Local File",
-            description=(
-                "Read text/code slices (`>2MiB` streaming, `start_line`, `symbol`), images (`crop_box` `[ymin,xmin,ymax,xmax]` in `0..1000`, animated grids, SVG), "
+            description=_ensure_first_sentence_no_internal_dots(
+                "Read single or batched (`items` up to 20 with fair-quota `max_total_chars`) text/code slices (`>2MiB` streaming, `start_line`, `symbol`), "
+                "images (`crop_box` `[ymin,xmin,ymax,xmax]` in `0 to 1000`, animated grids, SVG), "
                 "docs (`docx/xlsx/pptx/pdf/ipynb`, `pages`, `render`, `cell_index`, `extract_media_index`), and media (`start_sec`, `end_sec`, `fps`). "
                 "In Gemini Task Mode, decode returned/spilled media or PDF Base64 into `artifacts/` and open it next turn."
             ),
             input_schema=_obj_schema(
                 {
-                    "path": _prop("string", "Target file, image, document, or media path"),
+                    "path": _prop("string", "Target file, image, document, or media path (omit when passing `items`)", default=""),
+                    "items": _prop(
+                        "array",
+                        "Optional batch read list (1 to 20 items, each an object with `path` and optional slice fields) with fair-quota truncation",
+                        items=_READ_BATCH_ITEM_SCHEMA,
+                    ),
+                    "max_total_chars": _prop(
+                        "integer",
+                        "Total character budget across batch `items` (1000 to 200000, default 24000)",
+                        default=24000,
+                    ),
                     "start_line": _prop("integer", "1-based start line or negative tail count", default=1),
                     "end_line": _prop("integer", "1-based inclusive end line (0 = auto)", default=0),
                     "max_lines": _prop("integer", "Max lines per call", default=800),
@@ -1902,7 +2167,6 @@ def build_core_tools(
                     "cell_index": _prop("integer", "0-based .ipynb cell index to extract embedded output images"),
                     "extract_media_index": _prop("integer", "0-based embedded media index from .docx/.xlsx/.pptx"),
                 },
-                required=("path",),
             ),
             aliases=("view_file",),
             param_aliases={"file_path": "path", "file": "path", "bbox": "crop_box"},
@@ -1915,7 +2179,8 @@ def build_core_tools(
             title="Surgical File Editor",
             description=_ensure_first_sentence_no_internal_dots(
                 "Surgical code, text, docx, and xlsx editor (`Sheet1!B4` or value match, `~$` lock guard, undo rollback) "
-                "supporting `±15`-line window drift, `symbol` or `insert_after_symbol` scope, `patch_text`, and atomic `edits` list."
+                "supporting `±15`-line window drift, `symbol` or `insert_after_symbol` scope, `patch_text`, atomic cross-file `edits` list, "
+                "and optional post-edit `verify_command` with automatic `rollback_on_fail`."
             ),
             input_schema=_obj_schema({
                 "path": _prop("string", "Target file path (code, text, .docx, or .xlsx)", default=""),
@@ -1927,9 +2192,13 @@ def build_core_tools(
                 "insert_after_symbol": _prop("string", "Insert `new_text` immediately after the named symbol", default=""),
                 "patch_text": _prop("string", "Optional V4A multi-file patch text (`*** Begin Patch ... *** End Patch`)", default=""),
                 "replace_all": _prop("boolean", "Replace all occurrences", default=False),
-                "edits": _prop("array", "Multi-chunk atomic edits", items=_EDIT_CHUNK_SCHEMA),
+                "edits": _prop("array", "Multi-chunk or cross-file atomic edits", items=_EDIT_CHUNK_SCHEMA),
                 "expected_sha256": _prop("string", "Optional optimistic lock SHA256", default=""),
                 "check_syntax": _prop("boolean", "Run staged syntax precheck", default=True),
+                "verify_command": _prop("string", "Optional post-edit shell verification command (requires L3/L4)", default=""),
+                "verify_cwd": _prop("string", "Optional working directory for `verify_command`", default=""),
+                "verify_timeout_seconds": _prop("number", "Timeout for `verify_command` in seconds (5 to 120)", default=45.0),
+                "rollback_on_fail": _prop("boolean", "Automatically undo modified files if `verify_command` fails", default=True),
             }),
             param_aliases={
                 "file_path": "path",
@@ -1944,14 +2213,25 @@ def build_core_tools(
             handler=_h_write_file,
             safety_band=SafetyBand.WORKSPACE_EDIT,
             title="Write or Create File",
-            description=(
-                "Write or append text or Base64 binary (`encoding='base64'`, chunked `mode='append_base64'` with final `expected_sha256` verification) "
+            description=_ensure_first_sentence_no_internal_dots(
+                "Write or append single or batched (`files` up to 20 with two-phase `atomic` rollback) text or Base64 binary "
+                "(`encoding='base64'`, chunked `mode='append_base64'` with final `expected_sha256` verification) "
                 "with automatic snapshot, staged syntax check, and configurable shrink/unread guards (warn-only by default unless strict policy is enabled)."
             ),
             input_schema=_obj_schema(
                 {
-                    "path": _prop("string", "Target file path"),
-                    "content": _prop("string", "File text content or Base64 payload when encoding='base64' or mode='append_base64'"),
+                    "path": _prop("string", "Target file path (omit when passing `files`)", default=""),
+                    "content": _prop("string", "File text content or Base64 payload when encoding='base64' or mode='append_base64'", default=""),
+                    "files": _prop(
+                        "array",
+                        "Optional batch write list (1 to 20 items, each with `path` and `content` plus optional overrides)",
+                        items=_WRITE_BATCH_ITEM_SCHEMA,
+                    ),
+                    "atomic": _prop(
+                        "boolean",
+                        "When writing `files`, roll back all modified/created files if any item fails (default True)",
+                        default=True,
+                    ),
                     "mode": _prop(
                         "string",
                         "overwrite|append|append_base64",
@@ -1976,7 +2256,6 @@ def build_core_tools(
                     ),
                     "check_syntax": _prop("boolean", "Run staged syntax precheck", default=True),
                 },
-                required=("path", "content"),
             ),
             param_aliases={"file_path": "path", "text": "content"},
         ),
@@ -2016,15 +2295,30 @@ def build_core_tools(
             handler=_h_run_command,
             safety_band=SafetyBand.WORKSPACE_EXEC,
             title="Run Terminal Command",
-            description="Execute a headless terminal command (`CREATE_NO_WINDOW`) with automatic promotion to `bg_command` on long tasks.",
+            description="Execute a single or batched (`commands` up to 8 in `parallel` or `sequential` mode) headless terminal command (`CREATE_NO_WINDOW`) with automatic promotion to `bg_command` on long tasks.",
             input_schema=_obj_schema(
                 {
-                    "command": _prop("string", "Shell command to execute"),
+                    "command": _prop("string", "Shell command to execute (omit when passing `commands`)", default=""),
+                    "commands": _prop(
+                        "array",
+                        "Optional batch command list (1 to 8 items, each a command object or string)",
+                        items=_COMMAND_BATCH_ITEM_SCHEMA,
+                    ),
+                    "mode": _prop(
+                        "string",
+                        "Batch execution mode: parallel|sequential",
+                        enum=["parallel", "sequential"],
+                        default="parallel",
+                    ),
+                    "fail_fast": _prop(
+                        "boolean",
+                        "Stop remaining batch commands on first failure when mode='sequential' (default True)",
+                        default=True,
+                    ),
                     "cwd": _prop("string", "Working directory", default=""),
                     "timeout_seconds": _prop("number", "Max timeout seconds", default=90.0),
                     "sync_wait_cap_sec": _prop("number", "Foreground wait cap before background promotion"),
                 },
-                required=("command",),
             ),
             param_aliases={"cmd": "command", "workdir": "cwd"},
         ),
@@ -2063,6 +2357,8 @@ def build_core_tools(
                 ),
                 "command": _prop("string", "Command to start", default=""),
                 "job_id": _prop("string", "Background job ID", default=""),
+                "job_ids": _prop("array", "Optional list of background job IDs for multi-job `wait` or `status`", items={"type": "string"}),
+                "wait_mode": _prop("string", "Multi-job wait mode when `job_ids` is set: all|any", enum=["all", "any"], default="all"),
                 "cwd": _prop("string", "Working directory", default=""),
                 "wait_seconds": _prop("number", "Long-poll wait seconds", default=0.0),
                 "tail_lines": _prop("integer", "Tail log lines", default=80),
