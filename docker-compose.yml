@@ -15,7 +15,9 @@ services:
     volumes:
       - "${COSMOS_HOST_WORKSPACE:-./workspace}:/workspace:rw"
       - "cosmos_state:/state"
+      - "cosmos_home:/home/cosmos"
     environment:
+      HOME: "/home/cosmos"
       COSMOS_MCP_WORKSPACE: "/workspace"
       COSMOS_MCP_STATE_DIR: "/state"
       LOCALPC_MCP_STATE_DIR: "/state"
@@ -69,5 +71,6 @@ services:
 
 volumes:
   cosmos_state:
+  cosmos_home:
   caddy_data:
   caddy_config:

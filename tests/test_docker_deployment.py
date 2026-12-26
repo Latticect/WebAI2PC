@@ -59,17 +59,21 @@ def test_docker_deployment_files_security_baseline() -> None:
     entrypoint_txt = entrypoint_bytes.decode("utf-8")
     assert "exec \"$@\"" in entrypoint_txt
     assert "cosmos_mcp.launcher.daemon" in entrypoint_txt
+    assert "/home/cosmos" in entrypoint_txt
 
     dockerfile_txt = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert "USER 1000:1000" in dockerfile_txt
     assert "HEALTHCHECK" in dockerfile_txt
     assert "/healthz" in dockerfile_txt
+    assert "/home/cosmos" in dockerfile_txt
     assert "openssh-client" in dockerfile_txt
     assert "git" in dockerfile_txt
     assert "ripgrep" in dockerfile_txt
 
     compose_txt = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
     assert '"127.0.0.1:${COSMOS_PORT:-8096}:8096"' in compose_txt
+    assert '"cosmos_home:/home/cosmos"' in compose_txt
+    assert "cosmos_home:" in compose_txt
     assert "no-new-privileges:true" in compose_txt
     assert '- "ALL"' in compose_txt
     assert "init: true" in compose_txt

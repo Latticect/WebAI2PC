@@ -13,6 +13,7 @@ ENV PYTHONUNBUFFERED=1 \
     COSMOS_MCP_WORKSPACE=/workspace \
     COSMOS_MCP_STATE_DIR=/state \
     LOCALPC_MCP_STATE_DIR=/state \
+    HOME=/home/cosmos \
     COSMOS_BIND_HOST=0.0.0.0 \
     COSMOS_PORT=8096 \
     COSMOS_NO_TRAY=1
@@ -48,7 +49,7 @@ COPY --chown=1000:1000 host_skills /app/host_skills
 RUN /opt/venv/bin/python -m pip install --no-cache-dir --upgrade "pip>=24.3.1" "setuptools>=78.1.1" && \
     /opt/venv/bin/python -m pip install --no-cache-dir ".[${INSTALL_EXTRAS}]"
 
-VOLUME ["/workspace", "/state"]
+VOLUME ["/workspace", "/state", "/home/cosmos"]
 EXPOSE 8096
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
