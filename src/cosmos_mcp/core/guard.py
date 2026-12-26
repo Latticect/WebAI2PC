@@ -268,7 +268,7 @@ _INLINE_PY_DASH_C_RE = re.compile(
     r"""(?is)(?:^|[\s;|&("'\\/])(?:python[0-9.]*|py)(?:\.exe)?["']?(?:\s+-[A-Za-z0-9_=-]+)*\s+-c\s+(?:"((?:[^"\\]|\\.)*)"|'([^']*)')"""
 )
 _L3_PY_ISOLATED_FLAG_RE = re.compile(
-    r"""(?i)(?:^|[\s;|&("'\\/])(?:python[0-9.]*|py)(?:\.exe)?["']?(?:\s+-[A-Za-z0-9_=-]+)*\s+-(?=[A-Za-z]*[IES])[A-Za-z]+\b"""
+    r"""(?:^|[\s;|&("'\\/])(?i:(?:python[0-9.]*|py)(?:\.exe)?)["']?(?:\s+-[A-Za-z0-9_=-]+)*\s+-(?=[A-Za-z]*[IES])[A-Za-z]+\b"""
 )
 _SAFE_PY_ISOLATED_PIP_INSTALL_RE = re.compile(
     r"""(?ix)^\s*(?:&\s*)?(?:"[^"\r\n]*?(?:python[0-9.]*|py)(?:\.exe)?"|'[^'\r\n]*?(?:python[0-9.]*|py)(?:\.exe)?'|(?:[^\s"'|&;<>()`]*[\\/])?(?:python[0-9.]*|py)(?:\.exe)?)(?:\s+(?:-[0-9]+|-[IsuBbv]+|-W\s*\S+|-X\s*\S+|--isolated))*\s+-I(?:\s+(?:-[IsuBbv]+|-W\s*\S+|-X\s*\S+|--isolated))*\s+-m\s+pip\s+install\b"""

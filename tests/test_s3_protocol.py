@@ -263,8 +263,8 @@ def test_12_core_tools_tier_exposure_and_silent_legacy_aliases(tmp_path: Path) -
     assert "python_path" in by_name["pc_run_python"]["inputSchema"]["properties"]
     bg_props = by_name["pc_bg_command"]["inputSchema"]["properties"]
     assert "max_ttl_seconds" in bg_props
-    assert "send_input" not in bg_props
-    assert "send_input" not in bg_props["action"]["enum"]
+    assert "interactive" in bg_props
+    assert "send_input" in bg_props["action"]["enum"]
     assert "sort_by" in by_name["pc_find_files"]["inputSchema"]["properties"]
     assert "include_docs" in by_name["pc_search_code"]["inputSchema"]["properties"]
     assert "encoding" in by_name["pc_write_file"]["inputSchema"]["properties"]

@@ -173,7 +173,7 @@ DEFAULT_PARAM_ALIASES: Dict[str, Dict[str, str]] = {
     },
     "undo_or_trash": {"file_path": "path"},
     "run_python": {"python_code": "code", "script": "code", "workdir": "cwd", "python_exe": "python_path"},
-    "bg_command": {"cmd": "command", "workdir": "cwd", "python_exe": "python_path"},
+    "bg_command": {"cmd": "command", "workdir": "cwd", "python_exe": "python_path", "text": "input"},
     "batch_probe": {"python_code": "code", "script": "code", "project_path": "cwd", "path": "cwd", "workdir": "cwd"},
     "blackboard": {"note": "content", "text": "content", "message": "content"},
     "workspace_memory": {"note": "content", "text": "content", "message": "content"},
@@ -480,6 +480,7 @@ _FILE_EDIT_CONTENT_KEYS: frozenset[str] = frozenset(
         "commands",
         "verify_command",
         "files",
+        "input",
     }
 )
 
@@ -2618,7 +2619,7 @@ class KernelDispatcher:
 
             bg_act_now = str(norm_args.get("action") or "list").strip().lower()
             if not bool(active_profile.get("allow_native_shell", True)) and (
-                base_name == "run_command" or (base_name == "bg_command" and bg_act_now == "start")
+                base_name == "run_command" or (base_name == "bg_command" and bg_act_now in ("start", "send_input"))
             ):
                 sh_sess_err: Dict[str, Any] = {
                     "ok": False,

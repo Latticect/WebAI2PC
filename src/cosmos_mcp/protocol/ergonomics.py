@@ -5039,7 +5039,7 @@ class SessionSidebandTracker(ExecutionHook):
             is_followup_exec = bool(
                 is_exec_call
                 and (
-                    (base == "bg_command" and act_arg_low in ("status", "wait", "list", "kill"))
+                    (base == "bg_command" and act_arg_low in ("status", "wait", "list", "kill", "send_input"))
                     or (
                         most_recent_proj_act > 0.0
                         and 0.0 <= (now - most_recent_proj_act) < FOLLOWUP_EXEC_AFFINITY_SEC

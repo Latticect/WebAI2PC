@@ -1515,6 +1515,16 @@ def build_core_tools(
         python_path: str = "",
         venv: str = "",
         conda_env: str = "",
+        interactive: bool = False,
+        use_pty: bool = False,
+        input: str = "",
+        append_newline: bool = True,
+        eof: bool = False,
+        interrupt: bool = False,
+        cursor: Optional[int] = None,
+        wait_for_pattern: str = "",
+        idle_ms: int = 0,
+        strip_ansi: bool = True,
         channel: str = "release",
         allow_tunnel_restart: bool = False,
         force_active_tasks: bool = False,
@@ -1580,8 +1590,11 @@ def build_core_tools(
                 defer_restart_sec=1.5,
             )
 
-        if cur_tier in ("L1", "L2") and eff_act not in ("status", "list", "check_update"):
-            return _readonly_tier_block("bg_command", eff_act, cur_tier, ("status", "list"))
+        if (is_ro_endpoint or cur_tier in ("L1", "L2")) and eff_act not in ("status", "list", "check_update"):
+            blk = _readonly_tier_block("bg_command", eff_act, cur_tier, ("status", "list", "check_update"))
+            if is_ro_endpoint:
+                blk["blocked_by_readonly_endpoint"] = True
+            return blk
 
         eff_py = (python_path or "").strip() or str(pol.get("python_path") or "").strip()
         bg_kw: Dict[str, Any] = {
@@ -1596,6 +1609,16 @@ def build_core_tools(
             "python_path": eff_py,
             "venv": venv,
             "conda_env": conda_env,
+            "interactive": bool(interactive),
+            "use_pty": bool(use_pty),
+            "input": input,
+            "append_newline": bool(append_newline),
+            "eof": bool(eof),
+            "interrupt": bool(interrupt),
+            "cursor": cursor,
+            "wait_for_pattern": wait_for_pattern,
+            "idle_ms": int(idle_ms or 0),
+            "strip_ansi": bool(strip_ansi),
             "policy": pol,
             "proc_mgr": pm,
             "guard": g,
@@ -2347,15 +2370,19 @@ def build_core_tools(
             handler=_h_bg_command,
             safety_band=SafetyBand.WORKSPACE_EXEC,
             title="Manage Background Command",
-            description="Detached background job controller returning `log_path`/`log_file` and `tail`/`log_tail`, plus self-update check (`check_update`) and deferred zero-drop self-update (`self_update`).",
+            description=_ensure_first_sentence_no_internal_dots(
+                "Detached background job and interactive stdin controller returning `log_path`/`log_file` and `tail`/`log_tail`, "
+                "supporting `interactive=True` persistent shells/REPLs, `action='send_input'`, incremental `cursor` `delta_output`, "
+                "`wait_for_pattern`/`idle_ms` waits, `check_update`, and deferred zero-drop `self_update`."
+            ),
             input_schema=_obj_schema({
                 "action": _prop(
                     "string",
-                    "start|status|wait|list|kill|check_update|self_update",
-                    enum=["start", "status", "wait", "list", "kill", "check_update", "self_update"],
+                    "start|send_input|status|wait|list|kill|check_update|self_update",
+                    enum=["start", "send_input", "status", "wait", "list", "kill", "check_update", "self_update"],
                     default="list",
                 ),
-                "command": _prop("string", "Command to start", default=""),
+                "command": _prop("string", "Command to start (optional when interactive=True to start default shell)", default=""),
                 "job_id": _prop("string", "Background job ID", default=""),
                 "job_ids": _prop("array", "Optional list of background job IDs for multi-job `wait` or `status`", items={"type": "string"}),
                 "wait_mode": _prop("string", "Multi-job wait mode when `job_ids` is set: all|any", enum=["all", "any"], default="all"),
@@ -2366,13 +2393,23 @@ def build_core_tools(
                 "python_path": _prop("string", "Optional Python interpreter executable path", default=""),
                 "venv": _prop("string", "Optional virtualenv directory path", default=""),
                 "conda_env": _prop("string", "Optional Conda environment name or prefix", default=""),
+                "interactive": _prop("boolean", "Keep stdin open for interactive REPL/CLI/shell sessions on action='start'", default=False),
+                "use_pty": _prop("boolean", "Request POSIX PTY mode (falls back to pipe on Windows)", default=False),
+                "input": _prop("string", "Text to write to stdin when action='send_input'", default=""),
+                "append_newline": _prop("boolean", "Append trailing newline when sending input if absent", default=True),
+                "eof": _prop("boolean", "Close stdin (send EOF) when action='send_input'", default=False),
+                "interrupt": _prop("boolean", "Send interrupt signal (SIGINT/Ctrl+C/CTRL_BREAK_EVENT)", default=False),
+                "cursor": _prop("integer", "Byte offset cursor for incremental delta_output on status/wait"),
+                "wait_for_pattern": _prop("string", "Optional regex pattern to wait for in delta_output", default=""),
+                "idle_ms": _prop("integer", "Settle after this many ms of output silence", default=0),
+                "strip_ansi": _prop("boolean", "Strip ANSI escape sequences from delta_output", default=True),
                 "channel": _prop("string", "Update channel for check_update/self_update (release|main)", enum=["release", "main"], default="release"),
                 "allow_tunnel_restart": _prop("boolean", "Allow full daemon/tunnel restart during self_update when launcher files changed", default=False),
                 "force_active_tasks": _prop("boolean", "Proceed with self_update even if foreground tasks are active", default=False),
             }),
-            param_aliases={"cmd": "command", "workdir": "cwd", "python_exe": "python_path"},
+            param_aliases={"cmd": "command", "workdir": "cwd", "python_exe": "python_path", "text": "input"},
             action_param="action",
-            action_enum=("start", "status", "wait", "list", "kill", "check_update", "self_update"),
+            action_enum=("start", "send_input", "status", "wait", "list", "kill", "check_update", "self_update"),
         ),
         ToolSpec(
             base_name="batch_probe",

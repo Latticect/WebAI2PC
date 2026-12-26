@@ -85,6 +85,9 @@ MAX_SLOTS = 8
 MAX_BG_JOBS = 16
 DEFAULT_BG_MAX_TTL_SECONDS = 14400
 MAX_BG_LOG_BYTES = 8 * 1024 * 1024
+MAX_BG_STDIN_BYTES = 65536
+MAX_WAIT_PATTERN_CHARS = 512
+_ANSI_ESCAPE_RE = re.compile(r"\x1b(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
 MAX_TAIL_READ_BYTES = 256 * 1024
 TAIL_CHUNK_BYTES = 65536
 MAX_BG_HISTORY_ENTRIES = 64
@@ -1609,6 +1612,81 @@ def decode_process_bytes(raw_b: bytes) -> str:
         return raw_b.decode("utf-8", errors="replace")
 
 
+def strip_ansi_sequences(text: str) -> str:
+    """Remove ANSI escape/CSI/OSC sequences from terminal output."""
+    return _ANSI_ESCAPE_RE.sub("", text) if text else ""
+
+
+def _get_file_size_safe(path: Union[str, Path]) -> int:
+    if not path:
+        return 0
+    try:
+        p = Path(path)
+        return int(p.stat().st_size) if p.is_file() else 0
+    except OSError:
+        return 0
+
+
+def read_log_delta_bounded(
+    log_path: Union[str, Path],
+    cursor: int = 0,
+    *,
+    max_bytes: int = MAX_TAIL_READ_BYTES,
+    strip_ansi: bool = True,
+    guard: Optional[WorkspaceGuard] = None,
+) -> Tuple[str, int, int]:
+    """
+    Read incremental log output from byte offset `cursor` up to EOF (bounded by `max_bytes`).
+    Returns `(redacted_delta_text, new_cursor, bytes_read)`.
+    """
+    eff_guard = guard or DEFAULT_GUARD
+    lp = Path(log_path) if log_path else None
+    if lp is None or not lp.is_file():
+        return "", max(0, int(cursor or 0)), 0
+    start_pos = max(0, int(cursor or 0))
+    cap_bytes = max(4096, int(max_bytes))
+    try:
+        with lp.open("rb") as fh:
+            file_size = fh.seek(0, os.SEEK_END)
+            if file_size <= start_pos:
+                return "", file_size, 0
+            eff_start = max(start_pos, file_size - cap_bytes)
+            fh.seek(eff_start, os.SEEK_SET)
+            raw_delta = fh.read(file_size - eff_start)
+        decoded = collapse_carriage_returns(decode_process_bytes(raw_delta))
+        if strip_ansi:
+            decoded = strip_ansi_sequences(decoded)
+        return eff_guard.redact_sensitive_output(decoded[-20000:]), file_size, len(raw_delta)
+    except OSError:
+        return "", start_pos, 0
+
+
+def _pump_pty_fd_to_log(master_fd: int, log_path: Path, stop_event: threading.Event) -> None:
+    """POSIX-only daemon reader draining PTY master fd into `log_path`."""
+    import select
+
+    try:
+        with log_path.open("ab") as lf:
+            while True:
+                try:
+                    ready, _, _ = select.select([master_fd], [], [], 0.05)
+                except (OSError, ValueError):
+                    break
+                if ready:
+                    try:
+                        chunk = os.read(master_fd, 4096)
+                    except OSError:
+                        break
+                    if not chunk:
+                        break
+                    lf.write(chunk)
+                    lf.flush()
+                elif stop_event.is_set():
+                    break
+    except OSError:
+        pass
+
+
 def read_log_tail_bounded(
     log_path: Union[str, Path],
     tail_lines: int = 80,
@@ -2588,6 +2666,131 @@ class ProcessManager:
         recent_out = [_fmt_job(r) for r in finished_raw[: max(1, int(max_recent or 5))]]
         return active_out, recent_out
 
+    def _close_live_bg_io(self, jid: str) -> None:
+        with self._bg_lock:
+            live = self._live_bg_handles.get(jid)
+            if not live:
+                return
+            proc = live.get("proc")
+            if proc is not None and getattr(proc, "stdin", None) is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    proc.stdin.close()
+            pty_stop = live.get("pty_stop")
+            if pty_stop is not None:
+                pty_stop.set()
+            pty_fd = live.pop("pty_master_fd", None)
+            if isinstance(pty_fd, int) and pty_fd >= 0:
+                with contextlib.suppress(OSError):
+                    os.close(pty_fd)
+
+    def _wait_for_job_output(
+        self,
+        jid: str,
+        start_cursor: int,
+        *,
+        wait_seconds: float,
+        wait_for_pattern: str = "",
+        idle_ms: int = 0,
+        strip_ansi: bool = True,
+    ) -> Tuple[Optional[Dict[str, Any]], Dict[str, Any]]:
+        pat_s = str(wait_for_pattern or "")
+        compiled_pat: Optional[re.Pattern[str]] = None
+        if pat_s:
+            if len(pat_s) > MAX_WAIT_PATTERN_CHARS:
+                return {
+                    "ok": False,
+                    "error_code": "INVALID_PATTERN",
+                    "error": f"wait_for_pattern exceeds {MAX_WAIT_PATTERN_CHARS} chars.",
+                }, {}
+            try:
+                compiled_pat = re.compile(pat_s, re.MULTILINE | re.DOTALL)
+            except re.error as exc:
+                return {
+                    "ok": False,
+                    "error_code": "INVALID_PATTERN",
+                    "error": f"Invalid wait_for_pattern regex: {exc}",
+                }, {}
+
+        eff_idle_ms = max(0, min(int(idle_ms or 0), 30000))
+        cap_w = max(0.0, min(float(wait_seconds or 0.0), MAX_SYNC_WAIT_CAP_SEC))
+        base_cursor = max(0, int(start_cursor or 0))
+        t0 = time.monotonic()
+        deadline = t0 + cap_w
+        last_size = base_cursor
+        last_change_mono = t0
+        saw_output = False
+        pattern_matched = False
+        idle_settled = False
+        rec = self._refresh_job_record(jid)
+
+        while True:
+            rec = self._refresh_job_record(jid) or rec
+            lp_s = str((rec or {}).get("log_path") or "")
+            cur_size = _get_file_size_safe(lp_s)
+            now_m = time.monotonic()
+            if cur_size > last_size:
+                last_size = cur_size
+                last_change_mono = now_m
+                saw_output = True
+
+            if compiled_pat is not None and cur_size > base_cursor:
+                delta_chk, _, _ = read_log_delta_bounded(
+                    lp_s, base_cursor, strip_ansi=strip_ansi, guard=self.guard
+                )
+                if compiled_pat.search(delta_chk):
+                    pattern_matched = True
+                    break
+            elif (
+                compiled_pat is None
+                and eff_idle_ms > 0
+                and saw_output
+                and (now_m - last_change_mono) * 1000.0 >= eff_idle_ms
+            ):
+                idle_settled = True
+                break
+
+            if rec is None or rec.get("exit_code") is not None:
+                time.sleep(0.04)
+                rec = self._refresh_job_record(jid) or rec
+                lp_s = str((rec or {}).get("log_path") or "")
+                if compiled_pat is not None:
+                    delta_chk, _, _ = read_log_delta_bounded(
+                        lp_s, base_cursor, strip_ansi=strip_ansi, guard=self.guard
+                    )
+                    if compiled_pat.search(delta_chk):
+                        pattern_matched = True
+                break
+
+            rem_t = deadline - time.monotonic()
+            if rem_t <= 0.0:
+                break
+            time.sleep(min(0.03, max(0.005, rem_t)))
+
+        waited_s = round(time.monotonic() - t0, 3)
+        rec = self._refresh_job_record(jid) or rec
+        lp_final = str((rec or {}).get("log_path") or "")
+        delta_txt, new_cursor, delta_bytes = read_log_delta_bounded(
+            lp_final, base_cursor, strip_ansi=strip_ansi, guard=self.guard
+        )
+        running_now = rec is not None and rec.get("exit_code") is None
+        if compiled_pat is not None:
+            timed_out_waiting = not pattern_matched
+        elif eff_idle_ms > 0:
+            timed_out_waiting = (not idle_settled) and running_now
+        else:
+            timed_out_waiting = running_now and cap_w > 0.0
+
+        return None, {
+            "delta_output": delta_txt,
+            "output_cursor": new_cursor,
+            "delta_bytes": delta_bytes,
+            "waited_seconds": waited_s,
+            "pattern_matched": pattern_matched,
+            "idle_settled": idle_settled,
+            "timed_out_waiting": timed_out_waiting,
+            "rec": rec,
+        }
+
     def _refresh_job_record(self, jid: str) -> Optional[Dict[str, Any]]:
         with self._bg_lock:
             if jid not in self._persisted_jobs:
@@ -2656,6 +2859,7 @@ class ProcessManager:
                         dirty = True
 
             if rec.get("exit_code") is not None:
+                self._close_live_bg_io(jid)
                 _merge_stderr_into_bg_log(rec.get("log_path"), rec.get("err_log_path"))
                 in_p_s = str(rec.get("in_path") or "").strip()
                 if in_p_s:
@@ -3339,13 +3543,23 @@ class ProcessManager:
         *,
         job_ids: Optional[Sequence[str]] = None,
         wait_mode: str = "all",
+        interactive: bool = False,
+        use_pty: bool = False,
+        input_text: str = "",
+        append_newline: bool = True,
+        eof: bool = False,
+        interrupt: bool = False,
+        cursor: Optional[int] = None,
+        wait_for_pattern: str = "",
+        idle_ms: int = 0,
+        strip_ansi: bool = True,
         venv: str = "",
         conda_env: str = "",
         policy: Optional[Any] = None,
         enable_sandbox_hook: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """
-        Manage persistent background jobs (`start` | `status` | `wait` | `list` | `kill`).
+        Manage persistent background jobs (`start` | `send_input` | `status` | `wait` | `list` | `kill`).
         Persists metadata in `<state_root>/state/bg_jobs.json`, survives daemon restarts, verifies
         `(pid, proc_create_token)` before termination, and tails logs with `\\r` folding.
         """
@@ -3373,7 +3587,8 @@ class ProcessManager:
                     )
                     return {"ok": False, "blocked_by_guardrail": True, "error_code": ERR_SESSION_SHELL_DISABLED, "error": msg_bg_sh}
             cmd_clean = (command or "").strip()
-            if not cmd_clean:
+            is_interactive = bool(interactive)
+            if not cmd_clean and not is_interactive:
                 return {"ok": False, "error": "command is required when action='start'"}
             try:
                 eff_cwd = self.resolve_effective_cwd(cwd)
@@ -3382,14 +3597,15 @@ class ProcessManager:
             cwd_err = self.guard.check_path_access(eff_cwd, mode="read", tool_name="bg_command")
             if cwd_err:
                 return {"ok": False, "blocked_by_guardrail": True, "error": cwd_err}
-            blocked = self.guard.check_destructive_command(cmd_clean, cwd=eff_cwd)
-            if blocked:
-                out_bg_blk: Dict[str, Any] = {"ok": False, "blocked_by_guardrail": True, "error": blocked}
-                for ec_cand in (ERR_SESSION_SHELL_DISABLED, ERR_SESSION_READONLY_LOCKED, ERR_SESSION_DIRECTORY_LOCKED):
-                    if ec_cand in blocked:
-                        out_bg_blk["error_code"] = ec_cand
-                        break
-                return out_bg_blk
+            if cmd_clean:
+                blocked = self.guard.check_destructive_command(cmd_clean, cwd=eff_cwd)
+                if blocked:
+                    out_bg_blk: Dict[str, Any] = {"ok": False, "blocked_by_guardrail": True, "error": blocked}
+                    for ec_cand in (ERR_SESSION_SHELL_DISABLED, ERR_SESSION_READONLY_LOCKED, ERR_SESSION_DIRECTORY_LOCKED):
+                        if ec_cand in blocked:
+                            out_bg_blk["error_code"] = ec_cand
+                            break
+                    return out_bg_blk
             if not Path(eff_cwd).is_dir():
                 return {"ok": False, "error": f"cwd is not an existing directory: {eff_cwd}"}
 
@@ -3431,59 +3647,87 @@ class ProcessManager:
             log_path = bg_dir / f"{jid}.log"
             rc_path = bg_dir / f"{jid}.rc"
 
-            cmd_exec = _normalize_bg_pythonw_command(cmd_clean)
+            eff_interactive_mode = ""
+            pty_fallback = ""
+            if is_interactive:
+                child_env["PYTHONUNBUFFERED"] = "1"
+                if use_pty and sys.platform != "win32":
+                    eff_interactive_mode = "pty"
+                    child_env.setdefault("TERM", "xterm-256color")
+                else:
+                    eff_interactive_mode = "pipe"
+                    if use_pty and sys.platform == "win32":
+                        pty_fallback = "win32_pipe"
+
             shell_exe, shell_kind = _resolve_shell()
-            if shell_kind == "pwsh":
-                eff_cmd = _normalize_pwsh_command(cmd_exec)
-                env_boot_ps = ""
-                if py_override and Path(py_override).is_file():
-                    py_ov_p = Path(py_override)
-                    _, ov_dirs, ov_is_venv, ov_is_conda = _env_runtime_dirs_for_python(py_ov_p)
-                    ov_prefix_str = os.pathsep.join(str(d) for d in ov_dirs)
-                    py_ov_esc = str(py_ov_p).replace("'", "''")
-                    env_boot_lines: List[str] = []
-                    if ov_prefix_str:
-                        ov_p_esc = ov_prefix_str.replace("'", "''")
-                        env_boot_lines.append(f"$env:PATH = '{ov_p_esc}' + [System.IO.Path]::PathSeparator + $env:PATH")
-                    if ov_is_venv:
-                        v_esc = str(py_ov_p.parent.parent).replace("'", "''")
-                        env_boot_lines.append(f"$env:VIRTUAL_ENV = '{v_esc}'")
-                    elif ov_is_conda:
-                        c_root = py_ov_p.parent if py_ov_p.parent.name.lower() != "scripts" else py_ov_p.parent.parent
-                        c_esc = str(c_root).replace("'", "''")
-                        env_boot_lines.append(f"$env:CONDA_PREFIX = '{c_esc}'")
-                    env_boot_lines.append(f"function global:python {{ & '{py_ov_esc}' @args }}")
-                    env_boot_lines.append(f"function global:python3 {{ & '{py_ov_esc}' @args }}")
-                    env_boot_ps = "\n".join(env_boot_lines) + "\n"
-                elif conda_run_fallback_env:
-                    c_cli = (_find_conda_executable() or "conda").replace("'", "''")
-                    eff_cmd = re.sub(
-                        r"^\s*(?:&\s*)?python(?:3|\.exe)?\b",
-                        f"& '{c_cli}' run --no-capture-output -n {conda_run_fallback_env} python",
-                        eff_cmd,
-                        count=1,
-                        flags=re.IGNORECASE,
-                    )
-                wrapper_ps = (
-                    f"{env_boot_ps}"
-                    f"try {{\n{eff_cmd}\n$ec = if ($null -ne $LASTEXITCODE) {{ [int]$LASTEXITCODE }} else {{ 0 }}\n}} "
-                    f"catch {{\nWrite-Error $_\n$ec = 1\n}}\n"
-                    f"[System.IO.File]::WriteAllText({json.dumps(str(rc_path))}, \"$ec\", [System.Text.Encoding]::ASCII)"
-                )
-                argv = [shell_exe, "-NoProfile", "-NonInteractive", "-EncodedCommand", _encode_pwsh_script(wrapper_ps)]
+            display_cmd = cmd_clean
+            if is_interactive and not cmd_clean:
+                if shell_kind == "pwsh":
+                    argv = [shell_exe, "-NoProfile", "-NoLogo", "-Command", "-"]
+                    display_cmd = f"<interactive-shell:{Path(shell_exe).name}>"
+                else:
+                    if Path(shell_exe).name == "bash":
+                        argv = [shell_exe, "--noprofile", "--norc"]
+                    else:
+                        argv = [shell_exe]
+                    display_cmd = f"<interactive-shell:{Path(shell_exe).name}>"
             else:
-                eff_sh_cmd = cmd_exec
-                if conda_run_fallback_env:
-                    c_cli_sh = _find_conda_executable() or "conda"
-                    eff_sh_cmd = re.sub(
-                        r"^\s*python(?:3)?\b",
-                        f"{json.dumps(c_cli_sh)} run --no-capture-output -n {conda_run_fallback_env} python",
-                        eff_sh_cmd,
-                        count=1,
+                cmd_exec = _normalize_bg_pythonw_command(cmd_clean)
+                if shell_kind == "pwsh":
+                    eff_cmd = _normalize_pwsh_command(cmd_exec)
+                    env_boot_ps = ""
+                    if py_override and Path(py_override).is_file():
+                        py_ov_p = Path(py_override)
+                        _, ov_dirs, ov_is_venv, ov_is_conda = _env_runtime_dirs_for_python(py_ov_p)
+                        ov_prefix_str = os.pathsep.join(str(d) for d in ov_dirs)
+                        py_ov_esc = str(py_ov_p).replace("'", "''")
+                        env_boot_lines: List[str] = []
+                        if ov_prefix_str:
+                            ov_p_esc = ov_prefix_str.replace("'", "''")
+                            env_boot_lines.append(f"$env:PATH = '{ov_p_esc}' + [System.IO.Path]::PathSeparator + $env:PATH")
+                        if ov_is_venv:
+                            v_esc = str(py_ov_p.parent.parent).replace("'", "''")
+                            env_boot_lines.append(f"$env:VIRTUAL_ENV = '{v_esc}'")
+                        elif ov_is_conda:
+                            c_root = py_ov_p.parent if py_ov_p.parent.name.lower() != "scripts" else py_ov_p.parent.parent
+                            c_esc = str(c_root).replace("'", "''")
+                            env_boot_lines.append(f"$env:CONDA_PREFIX = '{c_esc}'")
+                        env_boot_lines.append(f"function global:python {{ & '{py_ov_esc}' @args }}")
+                        env_boot_lines.append(f"function global:python3 {{ & '{py_ov_esc}' @args }}")
+                        env_boot_ps = "\n".join(env_boot_lines) + "\n"
+                    elif conda_run_fallback_env:
+                        c_cli = (_find_conda_executable() or "conda").replace("'", "''")
+                        eff_cmd = re.sub(
+                            r"^\s*(?:&\s*)?python(?:3|\.exe)?\b",
+                            f"& '{c_cli}' run --no-capture-output -n {conda_run_fallback_env} python",
+                            eff_cmd,
+                            count=1,
+                            flags=re.IGNORECASE,
+                        )
+                    wrapper_ps = (
+                        f"{env_boot_ps}"
+                        f"try {{\n{eff_cmd}\n$ec = if ($null -ne $LASTEXITCODE) {{ [int]$LASTEXITCODE }} else {{ 0 }}\n}} "
+                        f"catch {{\nWrite-Error $_\n$ec = 1\n}}\n"
+                        f"[System.IO.File]::WriteAllText({json.dumps(str(rc_path))}, \"$ec\", [System.Text.Encoding]::ASCII)"
                     )
-                quoted_rc = json.dumps(str(rc_path))
-                wrapper_sh = f"( {eff_sh_cmd} ); _ec=$?; printf '%s' \"$_ec\" > {quoted_rc}; exit $_ec"
-                argv = [shell_exe, "-c", wrapper_sh]
+                    ps_args = [shell_exe, "-NoProfile"]
+                    if not is_interactive:
+                        ps_args.append("-NonInteractive")
+                    ps_args.extend(["-EncodedCommand", _encode_pwsh_script(wrapper_ps)])
+                    argv = ps_args
+                else:
+                    eff_sh_cmd = cmd_exec
+                    if conda_run_fallback_env:
+                        c_cli_sh = _find_conda_executable() or "conda"
+                        eff_sh_cmd = re.sub(
+                            r"^\s*python(?:3)?\b",
+                            f"{json.dumps(c_cli_sh)} run --no-capture-output -n {conda_run_fallback_env} python",
+                            eff_sh_cmd,
+                            count=1,
+                        )
+                    quoted_rc = json.dumps(str(rc_path))
+                    wrapper_sh = f"( {eff_sh_cmd} ); _ec=$?; printf '%s' \"$_ec\" > {quoted_rc}; exit $_ec"
+                    argv = [shell_exe, "-c", wrapper_sh]
 
             popen_kwargs: Dict[str, Any] = {}
             if sys.platform == "win32":
@@ -3491,23 +3735,87 @@ class ProcessManager:
             else:
                 popen_kwargs["start_new_session"] = True
 
-            log_fh = log_path.open("w", encoding="utf-8", buffering=1)
-            try:
-                proc = _popen_with_optional_breakaway(
-                    argv,
-                    breakaway=True,
-                    cwd=eff_cwd,
-                    stdin=subprocess.DEVNULL,
-                    stdout=log_fh,
-                    stderr=subprocess.STDOUT,
-                    env=child_env,
-                    **popen_kwargs,
+            live_handle_entry: Dict[str, Any] = {}
+            if is_interactive and eff_interactive_mode == "pty" and sys.platform != "win32":
+                import pty
+
+                log_path.write_bytes(b"")
+                master_fd, slave_fd = pty.openpty()
+                try:
+                    proc = subprocess.Popen(
+                        argv,
+                        cwd=eff_cwd,
+                        stdin=slave_fd,
+                        stdout=slave_fd,
+                        stderr=slave_fd,
+                        env=child_env,
+                        start_new_session=True,
+                        close_fds=True,
+                    )
+                except Exception:
+                    with contextlib.suppress(OSError):
+                        os.close(master_fd)
+                    with contextlib.suppress(OSError):
+                        os.close(slave_fd)
+                    raise
+                with contextlib.suppress(OSError):
+                    os.close(slave_fd)
+                pty_stop = threading.Event()
+                pty_thr = threading.Thread(
+                    target=_pump_pty_fd_to_log,
+                    args=(master_fd, log_path, pty_stop),
+                    daemon=True,
                 )
-            finally:
-                log_fh.close()
+                pty_thr.start()
+                live_handle_entry = {
+                    "proc": proc,
+                    "interactive": True,
+                    "interactive_mode": "pty",
+                    "pty_master_fd": master_fd,
+                    "pty_stop": pty_stop,
+                    "io_lock": threading.Lock(),
+                }
+            elif is_interactive:
+                log_fh_bin = log_path.open("ab")
+                try:
+                    proc = _popen_with_optional_breakaway(
+                        argv,
+                        breakaway=True,
+                        cwd=eff_cwd,
+                        stdin=subprocess.PIPE,
+                        stdout=log_fh_bin,
+                        stderr=subprocess.STDOUT,
+                        env=child_env,
+                        **popen_kwargs,
+                    )
+                finally:
+                    log_fh_bin.close()
+                live_handle_entry = {
+                    "proc": proc,
+                    "interactive": True,
+                    "interactive_mode": "pipe",
+                    "io_lock": threading.Lock(),
+                }
+            else:
+                log_fh = log_path.open("w", encoding="utf-8", buffering=1)
+                try:
+                    proc = _popen_with_optional_breakaway(
+                        argv,
+                        breakaway=True,
+                        cwd=eff_cwd,
+                        stdin=subprocess.DEVNULL,
+                        stdout=log_fh,
+                        stderr=subprocess.STDOUT,
+                        env=child_env,
+                        **popen_kwargs,
+                    )
+                finally:
+                    log_fh.close()
+                live_handle_entry = {"proc": proc}
 
             proc_tok = get_process_create_token(proc.pid)
             bg_job = OwnedJobHandle(assign_win32_bg_job_object(proc.pid))
+            live_handle_entry["job_handle"] = bg_job
             pgid_val = None
             if sys.platform != "win32":
                 with contextlib.suppress(Exception):
@@ -3529,7 +3837,7 @@ class ProcessManager:
                 "proc_create_token": proc_tok,
                 "tool_prefix": self.guard.tool_prefix,
                 "prefix": self.guard.tool_prefix,
-                "command": cmd_clean[:400],
+                "command": display_cmd[:400],
                 "cwd": eff_cwd,
                 "log_path": str(log_path),
                 "in_path": "",
@@ -3540,16 +3848,79 @@ class ProcessManager:
                 "max_ttl_seconds": ttl_clamped,
                 "promoted_from_sync": False,
                 "timed_out": False,
+                "interactive": is_interactive,
+                "interactive_mode": eff_interactive_mode,
+                "stdin_closed": False,
+                "read_cursor": 0,
             }
             if py_override:
                 rec_new["python_exe"] = py_override
             with self._bg_lock:
                 self._persisted_jobs[jid] = rec_new
-                self._live_bg_handles[jid] = {"proc": proc, "job_handle": bg_job}
+                self._live_bg_handles[jid] = live_handle_entry
                 self._save_persisted_ledger()
 
+            if is_interactive and (float(wait_seconds or 0.0) > 0.0 or wait_for_pattern or int(idle_ms or 0) > 0):
+                eff_sw = float(wait_seconds) if float(wait_seconds or 0.0) > 0.0 else 5.0
+                w_err, w_info = self._wait_for_job_output(
+                    jid,
+                    0,
+                    wait_seconds=eff_sw,
+                    wait_for_pattern=wait_for_pattern,
+                    idle_ms=idle_ms,
+                    strip_ansi=strip_ansi,
+                )
+                if w_err is not None:
+                    return {**w_err, "action": "start", "job_id": jid, "pid": proc.pid, "log_path": str(log_path)}
+                rec_after = w_info.get("rec") or rec_new
+                running_after = rec_after.get("exit_code") is None
+                tail_txt_s, tail_bytes_s = self._read_combined_job_tail(rec_after, tail_lines=tail_lines)
+                with self._bg_lock:
+                    stored_s = self._persisted_jobs.get(jid)
+                    if stored_s is not None:
+                        stored_s["read_cursor"] = int(w_info["output_cursor"])
+                        self._save_persisted_ledger()
+                merged_i: Dict[str, Any] = {
+                    "ok": True,
+                    "action": "start",
+                    "job_id": jid,
+                    "pid": proc.pid,
+                    "proc_create_token": proc_tok,
+                    "cwd": eff_cwd,
+                    "log_path": str(log_path),
+                    "max_ttl_seconds": ttl_clamped,
+                    "running": running_after,
+                    "status": "running" if running_after else ("completed" if rec_after.get("exit_code") == 0 else "finished"),
+                    "exit_code": rec_after.get("exit_code"),
+                    "interactive": True,
+                    "interactive_mode": eff_interactive_mode,
+                    "stdin_open": running_after and not bool(rec_after.get("stdin_closed")),
+                    "output_cursor": w_info["output_cursor"],
+                    "delta_output": w_info["delta_output"],
+                    "delta_bytes": w_info["delta_bytes"],
+                    "log_tail": tail_txt_s,
+                    "tail_bytes_read": tail_bytes_s,
+                    "waited_seconds": w_info["waited_seconds"],
+                    "timed_out_waiting": w_info["timed_out_waiting"],
+                }
+                if wait_for_pattern:
+                    merged_i["pattern_matched"] = w_info["pattern_matched"]
+                if int(idle_ms or 0) > 0:
+                    merged_i["idle_settled"] = w_info["idle_settled"]
+                if pty_fallback:
+                    merged_i["pty_fallback"] = pty_fallback
+                if py_override:
+                    merged_i["python_exe"] = py_override
+                return merged_i
+
             if float(wait_seconds or 0.0) > 0.0:
-                wait_res = self.manage_bg_command(action="wait", job_id=jid, tail_lines=tail_lines, wait_seconds=wait_seconds)
+                wait_res = self.manage_bg_command(
+                    action="wait",
+                    job_id=jid,
+                    tail_lines=tail_lines,
+                    wait_seconds=wait_seconds,
+                    strip_ansi=strip_ansi,
+                )
                 merged_start: Dict[str, Any] = {
                     **wait_res,
                     "action": "start",
@@ -3575,9 +3946,325 @@ class ProcessManager:
                 "max_ttl_seconds": ttl_clamped,
                 "running": True,
             }
+            if is_interactive:
+                start_out["interactive"] = True
+                start_out["interactive_mode"] = eff_interactive_mode
+                start_out["stdin_open"] = True
+                start_out["output_cursor"] = _get_file_size_safe(log_path)
+                start_out["delta_output"] = ""
+                if pty_fallback:
+                    start_out["pty_fallback"] = pty_fallback
             if py_override:
                 start_out["python_exe"] = py_override
             return start_out
+
+        if act == "send_input":
+            if self.guard.tier in ("L1", "L2"):
+                msg = f"[GUARD TIER POLICY]: Tier {self.guard.tier} prohibits sending input to background commands."
+                return {"ok": False, "action": "send_input", "blocked_by_guardrail": True, "error": msg}
+            conf_si = get_active_session_confinement()
+            if conf_si is not None:
+                sid_si = str(conf_si.get("session_id") or "current")
+                if str(conf_si.get("max_tier") or "inherit").strip().lower() == "readonly":
+                    msg_si_ro = (
+                        f"[SESSION READONLY LOCK] ({ERR_SESSION_READONLY_LOCKED}): Session `{sid_si}` is under read-only protection; "
+                        "sending stdin input is prohibited."
+                    )
+                    return {"ok": False, "action": "send_input", "blocked_by_guardrail": True, "error_code": ERR_SESSION_READONLY_LOCKED, "error": msg_si_ro}
+                if not bool(conf_si.get("allow_native_shell", True)):
+                    msg_si_sh = (
+                        f"[SESSION SHELL DISABLED] ({ERR_SESSION_SHELL_DISABLED}): Native shell execution (`bg_command:send_input`) is disabled "
+                        f"for session `{sid_si}` (`allow_native_shell=false`)."
+                    )
+                    return {"ok": False, "action": "send_input", "blocked_by_guardrail": True, "error_code": ERR_SESSION_SHELL_DISABLED, "error": msg_si_sh}
+
+            raw_jid = (job_id or "").strip()
+            if not raw_jid:
+                return {"ok": False, "action": "send_input", "error_code": "INVALID_PARAMETER", "error": "job_id is required when action='send_input'"}
+            jid_resolved = self._resolve_job_id(raw_jid)
+            if not jid_resolved:
+                return {"ok": False, "action": "send_input", "job_id": raw_jid, "error": "No background jobs found for job_id='latest'."}
+            jid = jid_resolved
+            rec = self._refresh_job_record(jid)
+            if rec is None:
+                return {"ok": False, "action": "send_input", "error": f"Unknown job_id: '{jid}'"}
+
+            if conf_si is not None:
+                lock_mode_si = str(conf_si.get("lock_mode") or "unlocked").strip().lower()
+                locked_roots_si = [canonical_realpath(r) for r in (conf_si.get("locked_roots") or []) if str(r).strip()]
+                rec_cwd_si = str(rec.get("cwd") or "").strip()
+                if lock_mode_si == "full_jail" and locked_roots_si and rec_cwd_si:
+                    if not _path_under_roots(canonical_realpath(rec_cwd_si), locked_roots_si):
+                        sid_si = str(conf_si.get("session_id") or "current")
+                        return {
+                            "ok": False,
+                            "action": "send_input",
+                            "job_id": jid,
+                            "blocked_by_guardrail": True,
+                            "error_code": ERR_SESSION_DIRECTORY_LOCKED,
+                            "error": (
+                                f"[SESSION DIRECTORY LOCK] ({ERR_SESSION_DIRECTORY_LOCKED}): Session `{sid_si}` cannot send input "
+                                f"to job `{jid}` outside locked directories (cwd=`{rec_cwd_si}`)."
+                            ),
+                        }
+
+            if not rec.get("interactive"):
+                return {
+                    "ok": False,
+                    "action": "send_input",
+                    "job_id": jid,
+                    "error_code": "ERR_JOB_NOT_INTERACTIVE",
+                    "error": f"Job `{jid}` was not started with interactive=True.",
+                }
+            if rec.get("exit_code") is not None:
+                return {
+                    "ok": False,
+                    "action": "send_input",
+                    "job_id": jid,
+                    "running": False,
+                    "exit_code": rec.get("exit_code"),
+                    "error_code": "ERR_JOB_EXITED",
+                    "error": f"Job `{jid}` has already exited (exit_code={rec.get('exit_code')}).",
+                }
+            live = self._live_bg_handles.get(jid)
+            if not live:
+                return {
+                    "ok": False,
+                    "action": "send_input",
+                    "job_id": jid,
+                    "running": True,
+                    "error_code": "ERR_INTERACTIVE_STDIN_DETACHED",
+                    "error": f"Live stdin handle for interactive job `{jid}` is unavailable (daemon may have restarted). You can still call status or kill.",
+                }
+
+            in_str = input_text if input_text is not None else ""
+            if in_str == "" and not eof and not interrupt:
+                return {
+                    "ok": False,
+                    "action": "send_input",
+                    "job_id": jid,
+                    "error_code": "INVALID_PARAMETER",
+                    "error": "Provide non-empty `input`, `eof=True`, or `interrupt=True` when action='send_input'.",
+                }
+            if len(in_str.encode("utf-8")) > MAX_BG_STDIN_BYTES:
+                return {
+                    "ok": False,
+                    "action": "send_input",
+                    "job_id": jid,
+                    "error_code": "INVALID_PARAMETER",
+                    "error": f"`input` exceeds {MAX_BG_STDIN_BYTES} bytes limit.",
+                }
+
+            if in_str.strip():
+                blocked_si = self.guard.check_destructive_command(in_str, cwd=str(rec.get("cwd") or ""))
+                if blocked_si:
+                    out_si_blk: Dict[str, Any] = {
+                        "ok": False,
+                        "action": "send_input",
+                        "job_id": jid,
+                        "blocked_by_guardrail": True,
+                        "error": blocked_si,
+                    }
+                    for ec_cand in (ERR_SESSION_SHELL_DISABLED, ERR_SESSION_READONLY_LOCKED, ERR_SESSION_DIRECTORY_LOCKED):
+                        if ec_cand in blocked_si:
+                            out_si_blk["error_code"] = ec_cand
+                            break
+                    return out_si_blk
+
+            if wait_for_pattern:
+                if len(wait_for_pattern) > MAX_WAIT_PATTERN_CHARS:
+                    return {
+                        "ok": False,
+                        "action": "send_input",
+                        "job_id": jid,
+                        "error_code": "INVALID_PATTERN",
+                        "error": f"wait_for_pattern exceeds {MAX_WAIT_PATTERN_CHARS} chars.",
+                    }
+                try:
+                    re.compile(wait_for_pattern, re.MULTILINE | re.DOTALL)
+                except re.error as exc:
+                    return {
+                        "ok": False,
+                        "action": "send_input",
+                        "job_id": jid,
+                        "error_code": "INVALID_PATTERN",
+                        "error": f"Invalid wait_for_pattern regex: {exc}",
+                    }
+
+            before_cursor = _get_file_size_safe(rec.get("log_path", ""))
+            io_mode = str(live.get("interactive_mode") or rec.get("interactive_mode") or "pipe")
+            io_lock = live.get("io_lock") or threading.Lock()
+            bytes_written = 0
+            interrupted_flag = False
+            interrupt_note = ""
+
+            with io_lock:
+                if interrupt:
+                    if io_mode == "pty":
+                        m_fd = live.get("pty_master_fd")
+                        if isinstance(m_fd, int) and m_fd >= 0:
+                            try:
+                                os.write(m_fd, b"\x03")
+                                interrupted_flag = True
+                            except OSError as exc:
+                                interrupt_note = f"PTY interrupt write failed: {exc}"
+                    elif sys.platform == "win32":
+                        try:
+                            os.kill(int(rec.get("pid") or 0), getattr(signal, "CTRL_BREAK_EVENT", signal.SIGTERM))
+                            interrupted_flag = True
+                        except OSError as exc:
+                            interrupted_flag = False
+                            interrupt_note = f"Windows CTRL_BREAK_EVENT failed: {exc}"
+                    else:
+                        pgid_t = rec.get("pgid")
+                        pid_t = int(rec.get("pid") or 0)
+                        try:
+                            if pgid_t and int(pgid_t) > 1 and int(pgid_t) != os.getpgid(0):
+                                os.killpg(int(pgid_t), signal.SIGINT)
+                            else:
+                                os.kill(pid_t, signal.SIGINT)
+                            interrupted_flag = True
+                        except OSError as exc:
+                            interrupt_note = f"SIGINT failed: {exc}"
+
+                if in_str != "":
+                    if rec.get("stdin_closed"):
+                        return {
+                            "ok": False,
+                            "action": "send_input",
+                            "job_id": jid,
+                            "error_code": "ERR_STDIN_CLOSED",
+                            "error": f"stdin for job `{jid}` is already closed.",
+                        }
+                    payload_s = in_str
+                    if append_newline and not payload_s.endswith(("\n", "\r")):
+                        payload_s += "\n"
+                    payload_b = payload_s.encode("utf-8")
+                    if io_mode == "pty":
+                        m_fd = live.get("pty_master_fd")
+                        if not isinstance(m_fd, int) or m_fd < 0:
+                            return {
+                                "ok": False,
+                                "action": "send_input",
+                                "job_id": jid,
+                                "error_code": "ERR_STDIN_BROKEN_PIPE",
+                                "error": f"PTY master fd for job `{jid}` is closed.",
+                            }
+                        try:
+                            bytes_written = int(os.write(m_fd, payload_b))
+                        except OSError as exc:
+                            return {
+                                "ok": False,
+                                "action": "send_input",
+                                "job_id": jid,
+                                "error_code": "ERR_STDIN_BROKEN_PIPE",
+                                "error": f"Failed writing to PTY stdin: {exc}",
+                            }
+                    else:
+                        proc_si = live.get("proc")
+                        stdin_pipe = getattr(proc_si, "stdin", None) if proc_si is not None else None
+                        if stdin_pipe is None or getattr(stdin_pipe, "closed", False):
+                            return {
+                                "ok": False,
+                                "action": "send_input",
+                                "job_id": jid,
+                                "error_code": "ERR_STDIN_BROKEN_PIPE",
+                                "error": f"stdin pipe for job `{jid}` is closed.",
+                            }
+                        try:
+                            stdin_pipe.write(payload_b)
+                            stdin_pipe.flush()
+                            bytes_written = len(payload_b)
+                        except (BrokenPipeError, OSError, ValueError) as exc:
+                            return {
+                                "ok": False,
+                                "action": "send_input",
+                                "job_id": jid,
+                                "error_code": "ERR_STDIN_BROKEN_PIPE",
+                                "error": f"Failed writing to process stdin: {exc}",
+                            }
+
+                if eof:
+                    if io_mode == "pty":
+                        m_fd = live.get("pty_master_fd")
+                        if isinstance(m_fd, int) and m_fd >= 0:
+                            with contextlib.suppress(OSError):
+                                os.write(m_fd, b"\x04")
+                    else:
+                        proc_si = live.get("proc")
+                        stdin_pipe = getattr(proc_si, "stdin", None) if proc_si is not None else None
+                        if stdin_pipe is not None:
+                            with contextlib.suppress(OSError, ValueError):
+                                stdin_pipe.close()
+                    with self._bg_lock:
+                        stored_eof = self._persisted_jobs.get(jid)
+                        if stored_eof is not None:
+                            stored_eof["stdin_closed"] = True
+                            self._save_persisted_ledger()
+
+            raw_wait = float(wait_seconds or 0.0)
+            if raw_wait < 0.0:
+                eff_wait_si = 0.0
+                eff_idle_si = 0
+            elif raw_wait > 0.0:
+                eff_wait_si = raw_wait
+                eff_idle_si = int(idle_ms or 0)
+            elif wait_for_pattern or int(idle_ms or 0) > 0:
+                eff_wait_si = 5.0
+                eff_idle_si = int(idle_ms or 0)
+            else:
+                eff_wait_si = 1.0
+                eff_idle_si = 150
+
+            w_err, w_info = self._wait_for_job_output(
+                jid,
+                before_cursor,
+                wait_seconds=eff_wait_si,
+                wait_for_pattern=wait_for_pattern,
+                idle_ms=eff_idle_si,
+                strip_ansi=strip_ansi,
+            )
+            if w_err is not None:
+                return {**w_err, "action": "send_input", "job_id": jid}
+
+            rec_after = w_info.get("rec") or self._refresh_job_record(jid) or rec
+            with self._bg_lock:
+                stored_cur = self._persisted_jobs.get(jid)
+                if stored_cur is not None:
+                    stored_cur["read_cursor"] = int(w_info["output_cursor"])
+                    self._save_persisted_ledger()
+            running_after = rec_after.get("exit_code") is None
+            tail_txt_si, tail_bytes_si = self._read_combined_job_tail(rec_after, tail_lines=tail_lines)
+            out_si: Dict[str, Any] = {
+                "ok": True,
+                "action": "send_input",
+                "job_id": jid,
+                "pid": rec_after.get("pid"),
+                "running": running_after,
+                "status": "running" if running_after else ("completed" if rec_after.get("exit_code") == 0 else "finished"),
+                "exit_code": rec_after.get("exit_code"),
+                "interactive": True,
+                "interactive_mode": io_mode,
+                "stdin_open": running_after and not bool(rec_after.get("stdin_closed")),
+                "bytes_written": bytes_written,
+                "eof_sent": bool(eof),
+                "interrupted": interrupted_flag,
+                "output_cursor": w_info["output_cursor"],
+                "delta_output": w_info["delta_output"],
+                "delta_bytes": w_info["delta_bytes"],
+                "log_path": str(rec_after.get("log_path") or ""),
+                "log_tail": tail_txt_si,
+                "tail_bytes_read": tail_bytes_si,
+                "waited_seconds": w_info["waited_seconds"],
+                "timed_out_waiting": w_info["timed_out_waiting"],
+            }
+            if interrupt_note:
+                out_si["interrupt_note"] = interrupt_note
+            if wait_for_pattern:
+                out_si["pattern_matched"] = w_info["pattern_matched"]
+            if eff_idle_si > 0:
+                out_si["idle_settled"] = w_info["idle_settled"]
+            return out_si
 
         if act == "list":
             self._reap_and_count_running()
@@ -3603,6 +4290,8 @@ class ProcessManager:
                     "command": r.get("command"),
                     "log_path": str(r.get("log_path") or ""),
                     "max_ttl_seconds": r.get("max_ttl_seconds"),
+                    "interactive": bool(r.get("interactive")),
+                    "interactive_mode": str(r.get("interactive_mode") or ""),
                 })
             return {"ok": True, "action": "list", "count": len(items), "jobs": items}
 
@@ -3785,6 +4474,7 @@ class ProcessManager:
                                     stored["exit_code"] = -9 if killed else (_read_rc_file_int(stored.get("rc_path")) or -1)
                                 self._save_persisted_ledger()
                 refreshed = self._refresh_job_record(jid) or rec
+                self._close_live_bg_io(jid)
                 tail_txt, tail_bytes = self._read_combined_job_tail(refreshed, tail_lines=tail_lines)
                 kill_resp: Dict[str, Any] = {
                     "ok": not still_running,
@@ -3809,7 +4499,22 @@ class ProcessManager:
 
             waited_s = 0.0
             eff_wait = float(wait_seconds if wait_seconds else (15.0 if act == "wait" else 0.0))
-            if act == "wait" or eff_wait > 0.0:
+            w_info_sw: Optional[Dict[str, Any]] = None
+            if wait_for_pattern or int(idle_ms or 0) > 0:
+                start_cur_sw = int(cursor) if cursor is not None else int(rec.get("read_cursor") or 0)
+                w_err_sw, w_info_sw = self._wait_for_job_output(
+                    jid,
+                    start_cur_sw,
+                    wait_seconds=(eff_wait if eff_wait > 0.0 else 5.0),
+                    wait_for_pattern=wait_for_pattern,
+                    idle_ms=idle_ms,
+                    strip_ansi=strip_ansi,
+                )
+                if w_err_sw is not None:
+                    return {**w_err_sw, "action": act, "job_id": jid}
+                rec = w_info_sw.get("rec") or rec
+                waited_s = float(w_info_sw.get("waited_seconds") or 0.0)
+            elif act == "wait" or eff_wait > 0.0:
                 cap_w = max(0.05, min(eff_wait, MAX_SYNC_WAIT_CAP_SEC))
                 t0 = time.monotonic()
                 deadline = t0 + cap_w
@@ -3842,13 +4547,36 @@ class ProcessManager:
                 "max_ttl_seconds": rec.get("max_ttl_seconds"),
                 "log_tail": tail_txt,
                 "tail_bytes_read": tail_bytes,
+                "output_cursor": _get_file_size_safe(rec.get("log_path", "")),
             }
-            if act == "wait" or eff_wait > 0.0:
+            if rec.get("interactive"):
+                out_resp["interactive"] = True
+                out_resp["interactive_mode"] = str(rec.get("interactive_mode") or "pipe")
+                out_resp["stdin_open"] = running and not bool(rec.get("stdin_closed"))
+            if w_info_sw is not None:
+                out_resp["output_cursor"] = w_info_sw["output_cursor"]
+                out_resp["delta_output"] = w_info_sw["delta_output"]
+                out_resp["delta_bytes"] = w_info_sw["delta_bytes"]
+                out_resp["waited_seconds"] = waited_s
+                out_resp["timed_out_waiting"] = w_info_sw["timed_out_waiting"]
+                if wait_for_pattern:
+                    out_resp["pattern_matched"] = w_info_sw["pattern_matched"]
+                if int(idle_ms or 0) > 0:
+                    out_resp["idle_settled"] = w_info_sw["idle_settled"]
+            elif cursor is not None or rec.get("interactive"):
+                eff_cur = int(cursor) if cursor is not None else int(rec.get("read_cursor") or 0)
+                d_txt, d_cur, d_bytes = read_log_delta_bounded(
+                    rec.get("log_path", ""), eff_cur, strip_ansi=strip_ansi, guard=self.guard
+                )
+                out_resp["output_cursor"] = d_cur
+                out_resp["delta_output"] = d_txt
+                out_resp["delta_bytes"] = d_bytes
+            if w_info_sw is None and (act == "wait" or eff_wait > 0.0):
                 out_resp["waited_seconds"] = waited_s
                 out_resp["timed_out_waiting"] = running
             return out_resp
 
-        return {"ok": False, "action": act, "error": f"Unsupported action '{act}'. Choose from: start, status, wait, list, kill"}
+        return {"ok": False, "action": act, "error": f"Unsupported action '{act}'. Choose from: start, send_input, status, wait, list, kill"}
 
     def kill_all_active_commands(
         self,
