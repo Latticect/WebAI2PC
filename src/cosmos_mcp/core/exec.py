@@ -670,6 +670,26 @@ def get_status(
     available_packs = ["browser", "desktop"]
     mm_caps = get_multimodal_capabilities()
 
+    clean_inspect = str(inspect or "").strip()
+
+    def _attach_inspect(target: Dict[str, Any]) -> None:
+        if not clean_inspect:
+            return
+        from cosmos_mcp.core.sys_inspect import run_system_inspect
+
+        insp_res = run_system_inspect(
+            clean_inspect,
+            inspect_filter=inspect_filter,
+            inspect_limit=inspect_limit,
+            workspace=default_ws,
+            guard=g,
+        )
+        target["inspect"] = insp_res
+        if not insp_res.get("ok"):
+            target["ok"] = False
+            target["error_code"] = insp_res.get("error_code", "INVALID_PARAMETER")
+            target["error"] = insp_res.get("error", "Invalid inspect parameter")
+
     clean_jid = (job_id or "").strip()
     if clean_jid:
         eff_wait = max(0.0, min(25.0, float(wait_seconds or 0.0)))
@@ -699,22 +719,7 @@ def get_status(
         }
         if disk is not None:
             merged["disk"] = disk
-        clean_inspect_bg = str(inspect or "").strip()
-        if clean_inspect_bg:
-            from cosmos_mcp.core.sys_inspect import run_system_inspect
-
-            insp_res = run_system_inspect(
-                clean_inspect_bg,
-                inspect_filter=inspect_filter,
-                inspect_limit=inspect_limit,
-                workspace=default_ws,
-                guard=g,
-            )
-            merged["inspect"] = insp_res
-            if not insp_res.get("ok"):
-                merged["ok"] = False
-                merged["error_code"] = insp_res.get("error_code", "INVALID_PARAMETER")
-                merged["error"] = insp_res.get("error", "Invalid inspect parameter")
+        _attach_inspect(merged)
         for k in (
             "device_label",
             "prefix",
@@ -825,21 +830,5 @@ def get_status(
             out["requested_guide"] = guide_doc.get("requested_guide", clean_guide)
             out["unknown_guide_fallback"] = True
 
-    clean_inspect = str(inspect or "").strip()
-    if clean_inspect:
-        from cosmos_mcp.core.sys_inspect import run_system_inspect
-
-        insp_res = run_system_inspect(
-            clean_inspect,
-            inspect_filter=inspect_filter,
-            inspect_limit=inspect_limit,
-            workspace=default_ws,
-            guard=g,
-        )
-        out["inspect"] = insp_res
-        if not insp_res.get("ok"):
-            out["ok"] = False
-            out["error_code"] = insp_res.get("error_code", "INVALID_PARAMETER")
-            out["error"] = insp_res.get("error", "Invalid inspect parameter")
-
+    _attach_inspect(out)
     return out

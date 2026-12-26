@@ -92,6 +92,49 @@ def _redact_text(text: str, guard: Optional[Any]) -> str:
     return text
 
 
+def _which_system_path(name: str) -> Optional[str]:
+    """Resolve an executable strictly from absolute entries in PATH (never CWD or relative dirs)."""
+    clean_name = str(name or "").strip()
+    if not clean_name:
+        return None
+    raw_path = os.environ.get("PATH", "")
+    if not raw_path:
+        return None
+
+    is_win = sys.platform == "win32"
+    if is_win:
+        raw_exts = os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+        exts: List[str] = []
+        for ext in raw_exts.split(";"):
+            e = ext.strip().lower()
+            if not e:
+                continue
+            if not e.startswith("."):
+                e = f".{e}"
+            if e not in exts:
+                exts.append(e)
+        if not exts:
+            exts = [".com", ".exe", ".bat", ".cmd"]
+        suffix = Path(clean_name).suffix.lower()
+        cand_names = [clean_name] if (suffix and suffix in exts) else [f"{clean_name}{ext}" for ext in exts]
+    else:
+        cand_names = [clean_name]
+
+    for entry in raw_path.split(os.pathsep):
+        d = entry.strip().strip('"')
+        if not d or not os.path.isabs(d):
+            continue
+        base_dir = Path(d)
+        for cname in cand_names:
+            cand = base_dir / cname
+            try:
+                if cand.is_file() and (is_win or os.access(cand, os.X_OK)):
+                    return str(cand)
+            except OSError:
+                continue
+    return None
+
+
 def _run_probe_argv(argv: Sequence[str], *, timeout: float = _PROBE_TIMEOUT_SECONDS) -> Tuple[int, str, str]:
     """Run a shell-free argv probe with DEVNULL stdin and no console window on Windows."""
     try:
@@ -119,7 +162,10 @@ def parse_inspect_sections(raw: str) -> Tuple[List[str], Optional[str]]:
 
     tokens = [tok.strip().lower() for tok in clean.split(",") if tok.strip()]
     if not tokens:
-        return [], None
+        return (
+            [],
+            f"Unsupported inspect section(s): {clean!r}. Allowed: {', '.join(INSPECT_SECTIONS)}, all",
+        )
 
     bad = [t for t in tokens if t != "all" and t not in INSPECT_SECTIONS]
     if bad:
@@ -242,7 +288,8 @@ def _decode_proc_net_ipv4(hex_addr: str) -> str:
         raw = bytes.fromhex(hex_addr)
         if len(raw) != 4:
             return hex_addr
-        return socket.inet_ntop(socket.AF_INET, raw[::-1])
+        ordered = raw[::-1] if sys.byteorder == "little" else raw
+        return socket.inet_ntop(socket.AF_INET, ordered)
     except (ValueError, OSError):
         return hex_addr
 
@@ -252,7 +299,7 @@ def _decode_proc_net_ipv6(hex_addr: str) -> str:
         raw = bytes.fromhex(hex_addr)
         if len(raw) != 16:
             return hex_addr
-        words = [raw[i : i + 4][::-1] for i in range(0, 16, 4)]
+        words = [raw[i : i + 4][::-1] if sys.byteorder == "little" else raw[i : i + 4] for i in range(0, 16, 4)]
         return socket.inet_ntop(socket.AF_INET6, b"".join(words))
     except (ValueError, OSError):
         return hex_addr
@@ -280,7 +327,7 @@ def _build_linux_inode_pid_map() -> Dict[str, int]:
     return mapping
 
 
-def _collect_linux_proc_net_ports(pid_names: Dict[str, Any]) -> List[Dict[str, Any]]:
+def _collect_linux_proc_net_ports(pid_names: Dict[int, str]) -> List[Dict[str, Any]]:
     rows: List[Dict[str, Any]] = []
     inode_to_pid = _build_linux_inode_pid_map()
     for path_str, proto, is_v6 in (
@@ -321,43 +368,58 @@ def _collect_linux_proc_net_ports(pid_names: Dict[str, Any]) -> List[Dict[str, A
     return rows
 
 
+def _parse_lsof_field_output(stdout: str, pid_names: Dict[int, str]) -> List[Dict[str, Any]]:
+    """Parse machine-readable `lsof -nP -iTCP -sTCP:LISTEN -F pcnt` output."""
+    rows: List[Dict[str, Any]] = []
+    cur_pid = 0
+    cur_cmd = ""
+    cur_type = ""
+    for line in str(stdout or "").splitlines():
+        if not line:
+            continue
+        tag = line[0]
+        val = line[1:]
+        if tag == "p":
+            try:
+                cur_pid = int(val)
+            except ValueError:
+                cur_pid = 0
+            cur_cmd = ""
+            cur_type = ""
+        elif tag == "c":
+            cur_cmd = val
+        elif tag == "t":
+            cur_type = val
+        elif tag == "n":
+            if ":" not in val:
+                continue
+            bind_raw, port_str = val.rsplit(":", 1)
+            try:
+                port = int(port_str)
+            except ValueError:
+                continue
+            bind_addr = bind_raw.strip("[]")
+            proto = "tcp6" if "6" in cur_type.upper() else "tcp4"
+            rows.append(
+                {
+                    "proto": proto,
+                    "bind_addr": bind_addr,
+                    "port": port,
+                    "pid": cur_pid,
+                    "exe_name": pid_names.get(cur_pid, cur_cmd) if cur_pid else cur_cmd,
+                }
+            )
+    return rows
+
+
 def _collect_lsof_ports(pid_names: Dict[int, str]) -> List[Dict[str, Any]]:
-    if not shutil.which("lsof"):
+    lsof_exe = _which_system_path("lsof")
+    if not lsof_exe:
         return []
-    rc, stdout, _ = _run_probe_argv(["lsof", "-nP", "-iTCP", "-sTCP:LISTEN"], timeout=3.0)
+    rc, stdout, _ = _run_probe_argv([lsof_exe, "-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcnt"], timeout=3.0)
     if rc != 0 or not stdout:
         return []
-    rows: List[Dict[str, Any]] = []
-    for line in stdout.splitlines()[1:]:
-        parts = line.split()
-        if len(parts) < 9:
-            continue
-        cmd_name = parts[0]
-        try:
-            pid = int(parts[1])
-        except ValueError:
-            pid = 0
-        ip_type = parts[4].upper()
-        proto = "tcp6" if "6" in ip_type else "tcp4"
-        name_field = parts[8]
-        if ":" not in name_field:
-            continue
-        bind_raw, port_str = name_field.rsplit(":", 1)
-        try:
-            port = int(port_str)
-        except ValueError:
-            continue
-        bind_addr = bind_raw.strip("[]")
-        rows.append(
-            {
-                "proto": proto,
-                "bind_addr": bind_addr,
-                "port": port,
-                "pid": pid,
-                "exe_name": pid_names.get(pid, cmd_name) if pid else cmd_name,
-            }
-        )
-    return rows
+    return _parse_lsof_field_output(stdout, pid_names)
 
 
 def inspect_listening_ports(*, filter_text: str = "", limit: int = _DEFAULT_INSPECT_LIMIT) -> Dict[str, Any]:
@@ -446,7 +508,7 @@ def _first_nonempty_line(text: str) -> str:
 
 
 def _probe_single_toolchain(name: str, args: Tuple[str, ...], guard: Optional[Any]) -> Dict[str, Any]:
-    exe = shutil.which(name)
+    exe = _which_system_path(name)
     is_win_store_stub = bool(
         name == "python"
         and sys.platform == "win32"
@@ -470,7 +532,7 @@ def _probe_single_toolchain(name: str, args: Tuple[str, ...], guard: Optional[An
         version_line = _first_nonempty_line(combined) or f"Python {platform.python_version()}"
         rc = 0
 
-    installed = bool(rc == 0 or (version_line and "not found" not in version_line.lower()))
+    installed = bool(rc == 0)
     if name == "python":
         installed = True
         if not version_line:
@@ -480,7 +542,7 @@ def _probe_single_toolchain(name: str, args: Tuple[str, ...], guard: Optional[An
         "name": name,
         "installed": installed,
         "path": _redact_text(str(exe), guard),
-        "version": _redact_text(version_line, guard),
+        "version": _redact_text(version_line, guard) if installed else "",
     }
 
 
@@ -597,12 +659,12 @@ def _read_memory_info() -> Dict[str, Any]:
                     if m_pg:
                         free_pages += int(m_pg.group(1))
                 avail_b = free_pages * page_size
-            used_pct = ((total_b - avail_b) / total_b * 100.0) if total_b > 0 and avail_b > 0 else 0.0
-            return {
-                "total_gb": round(total_b / (1024 ** 3), 2),
-                "available_gb": round(avail_b / (1024 ** 3), 2),
-                "used_percent": round(used_pct, 1),
-            }
+            info: Dict[str, Any] = {"total_gb": round(total_b / (1024 ** 3), 2)}
+            if avail_b > 0:
+                used_pct = (total_b - avail_b) / total_b * 100.0 if total_b > 0 else 0.0
+                info["available_gb"] = round(avail_b / (1024 ** 3), 2)
+                info["used_percent"] = round(used_pct, 1)
+            return info
     return {}
 
 
@@ -675,7 +737,7 @@ def _read_uptime_seconds() -> Optional[int]:
 
 
 def _read_gpus_info(guard: Optional[Any]) -> List[Dict[str, Any]]:
-    smi = shutil.which("nvidia-smi")
+    smi = _which_system_path("nvidia-smi")
     if not smi:
         return []
     rc, stdout, _ = _run_probe_argv(
