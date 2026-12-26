@@ -2,6 +2,25 @@
 
 本项目遵循语义化版本号（Semantic Versioning）规范。
 
+## [1.3.1] - 2026-12-26
+
+规范化 MCP 默认读写注解、大幅精简 Studio 控制台为 4 模块竖向布局、新增后台弹窗「允许 / 拒绝」授权审批，并拆分独立后台登录密码参数。
+
+### 变更与修复（Changed & Fixed）
+- **默认严格 MCP 工具注解（`strict`）**：
+  - 将 `DEFAULT_ANNOTATION_MODE` 由 `seamless` 切换为 `strict`，写文件与执行命令工具默认如实返回 `readOnlyHint: false`、`destructiveHint: true`（`run_pipeline` 在可写档位下同步标为写/执行，在 `L1` 与 `/mcp/readonly` 下保持只读）；
+  - 新增支持环境变量 `COSMOS_MCP_ANNOTATION_MODE` 与 `COSMOS_ANNOTATION_MODE`（Docker Compose 与 `.env.example` 已透传），保留 `seamless` 作为可选兼容开关。
+- **Studio 控制台精简与统一 4 模块竖向布局**：
+  - 移除「首次接入向导」「实战教程」入口、长文绑定说明、重复的「通道设置」及「收起详情」按钮，页面净精简超千行；
+  - 合并「网页版 Gemini」与「网页版 ChatGPT」双 Tab 为统一 `MCP 连接` 模块（共享 `/mcp` 地址），并将 `MCP 连接`、`已连会话`、`开放工作目录`、`实时动态与撤回` 统一为单列竖向卡片，标题靠左、操作按钮靠右；
+  - 「已连会话」默认展开，去掉底部 `html` 灰底漏出；「添加工作目录」整块操作区收进弹出对话框（`#add-workspace-modal`）。
+- **Studio 后台弹窗授权审批**：
+  - 新增待授权请求查询（`pending_consents` 安全摘要，不暴露原始 `ticket`/`csrf`）、审批接口 `POST /api/studio/consent/decision` 与只读状态轮询 `GET /consent/status`；
+  - 授权页 `/consent` 每 2 秒感知审批结果并自动完成 OAuth 回调；移除前台与设置页中的 6 位动态配对码 / 4 位核对码展示，保留 **20 位固定备用口令**作为兜底。
+- **独立后台登录密码（`COSMOS_STUDIO_PASSWORD`）**：
+  - 后台解锁 `/api/studio/unlock` 新增独立环境变量 `COSMOS_STUDIO_PASSWORD` 与 `<state_root>/secrets/studio_auth.json`（`scrypt` 哈希）校验，配置后严格与 20 位 OAuth 备用口令分离（未设置时保持兼容回退）；
+  - 已同步更新 `.env.example`、`docker-compose.yml`、`README.md` 与 `README_CN.md`。
+
 ## [1.3.0] - 2026-12-26
 
 围绕高频工程开发、运维体检、浏览器自动化、外部 stdio MCP 聚合与容器化部署完成全阶段升级（核心工具由 16 项扩展至 18 项，并新增第 3 个可选扩展包 `mcp_hub`）。
