@@ -1140,7 +1140,7 @@ def apply_fallback_session_cwd_anchor(
         return norm_args
     anchor_p = Path(anchor_str)
     out = dict(norm_args)
-    if base_name in ("run_command", "run_python", "bg_command", "batch_probe"):
+    if base_name in ("run_command", "run_python", "bg_command", "git_ops", "batch_probe"):
         raw_cwd = str(out.get("cwd") or "").strip()
         if not raw_cwd or raw_cwd == ".":
             out["cwd"] = str(anchor_p)
@@ -2239,6 +2239,7 @@ ALL_CORE_BASE_TOOLS: FrozenSet[str] = frozenset(
         "run_command",
         "run_python",
         "bg_command",
+        "git_ops",
         "batch_probe",
         "web_research",
         "workspace_memory",
@@ -4268,7 +4269,7 @@ class SessionSidebandTracker(ExecutionHook):
                 if extracted_sub:
                     return extracted_sub
 
-        if base in ("run_command", "run_python", "bg_command", "batch_probe") and cwd_is_umbrella:
+        if base in ("run_command", "run_python", "bg_command", "git_ops", "batch_probe") and cwd_is_umbrella:
             return []
 
         if cwd_raw and cwd_raw != ".":
@@ -4929,7 +4930,7 @@ class SessionSidebandTracker(ExecutionHook):
         is_sliced_read = bool(base == "read_file" and (rf_start > 1 or rf_end > 0 or bool(rf_sym)))
         act_arg_low = str(ctx.arguments.get("action") or "").strip().lower()
         is_write_mutation = bool(base in WRITE_MUTATION_TOOLS and act_arg_low != "list")
-        is_exec_call = bool(base in ("run_command", "run_python", "bg_command"))
+        is_exec_call = bool(base in ("run_command", "run_python", "bg_command", "git_ops"))
         to_inject: List[Tuple[Path, _CachedRuleDoc]] = []
         burst_refs: List[Dict[str, str]] = []
         reminder_text = ""
@@ -5040,6 +5041,7 @@ class SessionSidebandTracker(ExecutionHook):
                 is_exec_call
                 and (
                     (base == "bg_command" and act_arg_low in ("status", "wait", "list", "kill", "send_input"))
+                    or (base == "git_ops" and act_arg_low in ("status", "diff", "diff_stat", "log"))
                     or (
                         most_recent_proj_act > 0.0
                         and 0.0 <= (now - most_recent_proj_act) < FOLLOWUP_EXEC_AFFINITY_SEC

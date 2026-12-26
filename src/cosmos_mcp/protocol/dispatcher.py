@@ -175,6 +175,7 @@ DEFAULT_PARAM_ALIASES: Dict[str, Dict[str, str]] = {
     "undo_or_trash": {"file_path": "path"},
     "run_python": {"python_code": "code", "script": "code", "workdir": "cwd", "python_exe": "python_path"},
     "bg_command": {"cmd": "command", "workdir": "cwd", "python_exe": "python_path", "text": "input"},
+    "git_ops": {"workdir": "cwd", "repo": "cwd", "msg": "message", "files": "paths"},
     "batch_probe": {"python_code": "code", "script": "code", "project_path": "cwd", "path": "cwd", "workdir": "cwd"},
     "blackboard": {"note": "content", "text": "content", "message": "content"},
     "workspace_memory": {"note": "content", "text": "content", "message": "content"},
@@ -461,6 +462,7 @@ _FILE_EDIT_UNSANITIZE_TOOLS: frozenset[str] = frozenset(
         "run_command",
         "run_python",
         "bg_command",
+        "git_ops",
         "batch_probe",
     }
 )
@@ -482,6 +484,7 @@ _FILE_EDIT_CONTENT_KEYS: frozenset[str] = frozenset(
         "verify_command",
         "files",
         "input",
+        "message",
     }
 )
 
@@ -646,6 +649,7 @@ VPS_HUB_WORKSPACE_TOOL_BASES: frozenset[str] = frozenset(
         "run_command",
         "run_python",
         "bg_command",
+        "git_ops",
         "batch_probe",
         "workspace_memory",
         "think",
@@ -990,7 +994,7 @@ class KernelDispatcher:
             except Exception:
                 return s[:512]
 
-        exec_bases = ("run_command", "run_python", "bg_command", "batch_probe")
+        exec_bases = ("run_command", "run_python", "bg_command", "git_ops", "batch_probe")
         if base_name in exec_bases:
             cand_cwd = (
                 res_d.get("cwd")
@@ -2624,7 +2628,9 @@ class KernelDispatcher:
                 else ""
             )
             if not bool(active_profile.get("allow_native_shell", True)) and (
-                base_name == "run_command" or (base_name == "bg_command" and bg_act_now in ("start", "send_input"))
+                base_name == "run_command"
+                or (base_name == "bg_command" and bg_act_now in ("start", "send_input"))
+                or (base_name == "git_ops" and not is_mixed_tool_readonly_action("git_ops", norm_args)[0])
             ):
                 sh_sess_err: Dict[str, Any] = {
                     "ok": False,

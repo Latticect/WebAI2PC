@@ -214,9 +214,9 @@ def test_tutorials_catalog_pure_stdlib_and_16_core_tools_contract(tmp_path: Path
     dispatcher = app.state.dispatcher
     policy = app.state.policy
 
-    assert len(DEFAULT_CORE_TOOLS) == 16
+    assert len(DEFAULT_CORE_TOOLS) == 17
     tool_dicts = dispatcher.list_tool_dicts()
-    assert len(tool_dicts) == 16
+    assert len(tool_dicts) == 17
 
     by_name = {t["name"]: t for t in tool_dicts}
     assert "pc_get_status" in by_name
@@ -301,7 +301,7 @@ def test_get_status_navigation_guides_and_index_html_alignment(
         "Always allow",
         "/mcp",
         "ChatGPT Sites",
-        "16 -> 18",
+        "17 -> 19",
     ):
         assert expected_fragment in md_all
 
