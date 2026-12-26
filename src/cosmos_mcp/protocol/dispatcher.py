@@ -463,6 +463,7 @@ _FILE_EDIT_UNSANITIZE_TOOLS: frozenset[str] = frozenset(
         "run_python",
         "bg_command",
         "git_ops",
+        "run_pipeline",
         "batch_probe",
     }
 )
@@ -485,6 +486,8 @@ _FILE_EDIT_CONTENT_KEYS: frozenset[str] = frozenset(
         "files",
         "input",
         "message",
+        "steps",
+        "vars",
     }
 )
 
@@ -493,11 +496,20 @@ _ACTIVE_DISPATCHER_CTX: contextvars.ContextVar[Optional["KernelDispatcher"]] = c
     "_ACTIVE_DISPATCHER_CTX",
     default=None,
 )
+_ACTIVE_TOOL_CALL_CTX: contextvars.ContextVar[Optional[ToolCallContext]] = contextvars.ContextVar(
+    "_ACTIVE_TOOL_CALL_CTX",
+    default=None,
+)
 
 
 def get_active_dispatcher() -> Optional["KernelDispatcher"]:
     """Return the active `KernelDispatcher` serving the current tool invocation, if any."""
     return _ACTIVE_DISPATCHER_CTX.get()
+
+
+def get_active_tool_call_ctx() -> Optional[ToolCallContext]:
+    """Return the active `ToolCallContext` serving the current tool invocation, if any."""
+    return _ACTIVE_TOOL_CALL_CTX.get()
 
 
 def get_last_routed_node_id() -> str:
@@ -650,6 +662,7 @@ VPS_HUB_WORKSPACE_TOOL_BASES: frozenset[str] = frozenset(
         "run_python",
         "bg_command",
         "git_ops",
+        "run_pipeline",
         "batch_probe",
         "workspace_memory",
         "think",
@@ -3065,6 +3078,7 @@ class KernelDispatcher:
                     isolation=mb_iso,
                 )
             disp_ctx_tok = _ACTIVE_DISPATCHER_CTX.set(self)
+            call_ctx_tok = _ACTIVE_TOOL_CALL_CTX.set(ctx)
             try:
                 handler_args = dict(norm_args)
                 try:
@@ -3120,6 +3134,7 @@ class KernelDispatcher:
                     "error": redact_sensitive_output(raw_err),
                 }
             finally:
+                _ACTIVE_TOOL_CALL_CTX.reset(call_ctx_tok)
                 _ACTIVE_DISPATCHER_CTX.reset(disp_ctx_tok)
                 self._inflight_count = max(0, self._inflight_count - 1)
 

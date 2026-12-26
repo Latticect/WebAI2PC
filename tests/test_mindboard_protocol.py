@@ -130,10 +130,10 @@ def test_mindboard_schema_annotations_modes_and_list_changed(
 ) -> None:
     policy, disp, ws_dir, _ = _make_harness(tmp_path)
 
-    # 1) Default public mode is "solo": 16 base tools + `pc_think` == 17 tools, `pc_blackboard` hidden
+    # 1) Default public mode is "solo": 17 base tools + `pc_think` == 18 tools, `pc_blackboard` hidden
     solo_tools = disp.list_tool_dicts()
     solo_names = [t["name"] for t in solo_tools]
-    assert len(solo_names) == 17
+    assert len(solo_names) == 18
     assert "pc_think" in solo_names
     assert "pc_blackboard" not in solo_names
     assert "pc_workspace_memory" not in solo_names
@@ -187,7 +187,7 @@ def test_mindboard_schema_annotations_modes_and_list_changed(
 
     collab_tools = disp.list_tool_dicts()
     collab_names = [t["name"] for t in collab_tools]
-    assert len(collab_names) == 18
+    assert len(collab_names) == 19
     think_idx = collab_names.index("pc_think")
     assert collab_names[think_idx + 1] == "pc_blackboard"
 
@@ -215,7 +215,7 @@ def test_mindboard_schema_annotations_modes_and_list_changed(
 
     off_tools = disp.list_tool_dicts()
     off_names = [t["name"] for t in off_tools]
-    assert len(off_names) == 16
+    assert len(off_names) == 17
     assert "pc_think" not in off_names and "pc_blackboard" not in off_names
     for t_d in off_tools:
         assert "session_id" not in (t_d["inputSchema"].get("properties") or {})
@@ -226,7 +226,7 @@ def test_mindboard_schema_annotations_modes_and_list_changed(
     # Env override check (`COSMOS_DISABLE_MINDBOARD=1` overrides `collab`)
     _set_mindboard_policy(policy, {"mode": "collab"})
     monkeypatch.setenv("COSMOS_DISABLE_MINDBOARD", "1")
-    assert len(disp.list_tool_dicts()) == 16
+    assert len(disp.list_tool_dicts()) == 17
     monkeypatch.delenv("COSMOS_DISABLE_MINDBOARD", raising=False)
 
 

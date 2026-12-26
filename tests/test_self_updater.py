@@ -926,7 +926,7 @@ def test_mcp_tool_count_16_and_readonly_update_checks(
     try:
         policy, dispatcher = _mount_test_dispatcher(ws_dir, st_dir, tier="tier3_workspace_dev")
         l3_tools = dispatcher.list_tool_dicts()
-        assert len(l3_tools) == 17
+        assert len(l3_tools) == 18
         by_name = {t["name"]: t for t in l3_tools}
         assert "check_update" in by_name["pc_get_status"]["inputSchema"]["properties"]
         bg_enum = by_name["pc_bg_command"]["inputSchema"]["properties"]["action"]["enum"]

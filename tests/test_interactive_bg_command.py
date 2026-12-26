@@ -83,7 +83,7 @@ def test_schema_keeps_16_core_tools_and_l1_l2_readonly_projection(tmp_path: Path
     ws_dir.mkdir()
     _policy, disp_l3, _guard, _pm = _build_dispatcher(ws_dir, tmp_path / "state_l3", tier="tier3_workspace_dev")
 
-    assert len(DEFAULT_CORE_TOOLS) == 17
+    assert len(DEFAULT_CORE_TOOLS) == 18
     l3_tools = {t["name"]: t for t in disp_l3.list_tool_dicts()}
     bg_l3 = l3_tools["pc_bg_command"]["inputSchema"]["properties"]
     assert "send_input" in bg_l3["action"]["enum"]

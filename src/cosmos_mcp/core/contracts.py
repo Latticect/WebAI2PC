@@ -216,6 +216,13 @@ DEFAULT_PROPERTY_DESCRIPTIONS: Dict[str, Dict[str, str]] = {
         "include_untracked": "Include untracked files (`-u`) on stash push",
         "branch_action": "list|create|rename|delete (delete uses safe -d only)",
     },
+    "run_pipeline": {
+        "steps": "Ordered list of 1..12 tool steps ({id, tool, args, on_error, when})",
+        "vars": "Optional input variables referenced as {{vars.<key>}}",
+        "timeout_seconds": "Total pipeline timeout in seconds (5..180)",
+        "return_intermediate": "Include intermediate step payloads (False keeps only final step body)",
+        "max_total_chars": "Total JSON output budget across steps (2000..200000)",
+    },
     "batch_probe": {
         "code": "Read-only deterministic Python probe assigning summary data to RESULT",
         "cwd": "Target workspace directory",

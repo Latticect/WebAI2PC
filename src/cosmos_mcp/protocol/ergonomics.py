@@ -2240,6 +2240,7 @@ ALL_CORE_BASE_TOOLS: FrozenSet[str] = frozenset(
         "run_python",
         "bg_command",
         "git_ops",
+        "run_pipeline",
         "batch_probe",
         "web_research",
         "workspace_memory",

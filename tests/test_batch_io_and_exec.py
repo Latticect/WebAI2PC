@@ -76,9 +76,9 @@ def test_schema_keeps_16_core_tools_and_exposes_batch_params(tmp_path: Path) -> 
     ws_dir.mkdir()
     _policy, dispatcher, _guard, _pm = _build_dispatcher(ws_dir, tmp_path / "state")
 
-    assert len(DEFAULT_CORE_TOOLS) == 17
+    assert len(DEFAULT_CORE_TOOLS) == 18
     tools = {t["name"]: t for t in dispatcher.list_tool_dicts()}
-    assert len(tools) == 17
+    assert len(tools) == 18
 
     read_props = tools["pc_read_file"]["inputSchema"]["properties"]
     assert "items" in read_props
