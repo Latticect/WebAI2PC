@@ -361,57 +361,22 @@ def apply_device_consent_layout(
     local_fast_token: str = "",
     is_remote_hub: bool = False,
 ) -> str:
-    """Adapt `consent.html` across Desktop (loopback bridge), Remote VPS Hub (`vps_hub`), and Mobile (6-digit code)."""
+    """Adapt `consent.html` across Desktop, Remote VPS Hub, and Mobile without 6-digit codes or on-page one-click buttons."""
     out = rendered_html
     start_idx = out.find(LOCAL_QUICK_START_COMMENT)
     end_idx = out.find(LOCAL_QUICK_END_COMMENT)
-
-    if local_fast_token and not is_mobile:
-        safe_ft = html.escape(local_fast_token, quote=True)
-        fast_hero = (
-            '<div class="local-bridge-hero" id="local-fast-bar">'
-            '<input type="hidden" name="local_fast_token" id="local-fast-token-input" value="' + safe_ft + '">'
-            '<button type="submit" class="local-bridge-btn" id="local-bridge-approve-btn" name="auth_mode" value="local_bridge" formnovalidate>'
-            "本机一键允许连接（免输口令）"
-            "</button>"
-            '<div class="local-bridge-caption">已识别本机同机直连，点击即可直接确认连接</div>'
-            "</div>"
-        )
-        if start_idx >= 0 and end_idx > start_idx:
-            out = out[:start_idx] + fast_hero + out[end_idx + len(LOCAL_QUICK_END_COMMENT) :]
-        else:
-            out = out.replace(LOCAL_QUICK_SLOT_COMMENT, fast_hero)
-        out = out.replace(
-            '<details class="alt-auth-details" id="alt-auth-details">',
-            '<details class="alt-auth-details" id="alt-auth-details" open>',
-            1,
-        )
-        out = out.replace(MOBILE_BRIDGE_SLOT_COMMENT, "")
-        out = out.replace(LOCAL_QUICK_SLOT_COMMENT, "")
-        return out
+    if start_idx >= 0 and end_idx > start_idx:
+        out = out[:start_idx] + out[end_idx + len(LOCAL_QUICK_END_COMMENT) :]
 
     if is_remote_hub:
-        if start_idx >= 0 and end_idx > start_idx:
-            out = out[:start_idx] + out[end_idx + len(LOCAL_QUICK_END_COMMENT) :]
-        out = out.replace(
-            '<details class="alt-auth-details" id="alt-auth-details">',
-            '<details class="alt-auth-details" id="alt-auth-details" open>',
-            1,
-        )
         out = re.sub(
             r'(<details[^>]*id="alt-auth-details"[^>]*>\s*)<summary>.*?</summary>',
-            r"\1<summary>云服务器主站连接验证：输入 6 位动态配对码或 20 位连接口令</summary>",
+            r"\1<summary>云服务器主站连接验证：输入 20 位固定备用连接口令</summary>",
             out,
             count=1,
             flags=re.DOTALL,
         )
-        out = out.replace(MOBILE_BRIDGE_SLOT_COMMENT, "")
-        out = out.replace(LOCAL_QUICK_SLOT_COMMENT, "")
-        return out
-
-    if is_mobile:
-        if start_idx >= 0 and end_idx > start_idx:
-            out = out[:start_idx] + out[end_idx + len(LOCAL_QUICK_END_COMMENT) :]
+    elif is_mobile:
         out = re.sub(
             r'<details\s+class="alt-auth-details"\s+id="alt-auth-details"(?:\s+open)?>',
             '<details class="alt-auth-details mobile-primary" id="alt-auth-details" open>',
@@ -420,24 +385,17 @@ def apply_device_consent_layout(
         )
         out = re.sub(
             r'(<details[^>]*id="alt-auth-details"[^>]*>\s*)<summary>.*?</summary>',
-            r"\1<summary>手机端连接验证：输入 20 位连接口令或 6 位动态配对码</summary>",
+            r"\1<summary>手机端连接验证：输入 20 位固定备用连接口令</summary>",
             out,
             count=1,
             flags=re.DOTALL,
         )
-        out = out.replace(MOBILE_BRIDGE_SLOT_COMMENT, "")
-        out = out.replace(LOCAL_QUICK_SLOT_COMMENT, "")
-        return out
-
-    # Desktop public `/consent`: keep primary `local_bridge` CTA on top and `<details>` open below
-    if start_idx >= 0 and end_idx > start_idx:
-        inner = out[start_idx + len(LOCAL_QUICK_START_COMMENT) : end_idx]
-        out = out[:start_idx] + inner + out[end_idx + len(LOCAL_QUICK_END_COMMENT) :]
-    out = out.replace(
-        '<details class="alt-auth-details" id="alt-auth-details">',
-        '<details class="alt-auth-details" id="alt-auth-details" open>',
-        1,
-    )
+    if has_error:
+        out = out.replace(
+            '<details class="alt-auth-details" id="alt-auth-details">',
+            '<details class="alt-auth-details" id="alt-auth-details" open>',
+            1,
+        )
     out = out.replace(MOBILE_BRIDGE_SLOT_COMMENT, "")
     out = out.replace(LOCAL_QUICK_SLOT_COMMENT, "")
     return out
@@ -557,30 +515,8 @@ async def handle_web_consent_request(
     if not eff_tm:
         eff_tm = str(getattr(provider, "tunnel_mode", "") or "")
     remote_hub = False if pure_local else is_remote_hub_consent_mode(eff_tm, local_port=eff_port)
+    # One-click authorization is handled strictly inside the authenticated Studio backend popup.
     fast_verified = False
-
-    if pure_local and str(getattr(request, "method", "GET")).upper() == "POST":
-        form = await request.form()
-        raw_pw = str(form.get("password") or "").strip()
-        raw_pair = str(form.get("pair_code") or "").strip()
-        raw_fast_tok = str(form.get("local_fast_token") or "").strip()
-        raw_decision = str(form.get("decision") or "").strip().lower()
-        raw_auth_mode = str(form.get("auth_mode") or "").strip().lower()
-        ticket = str(form.get("ticket") or request.query_params.get("ticket") or "").strip()
-        csrf = str(form.get("csrf") or "").strip()
-        cookie_csrf = str(request.cookies.get(provider.consent_cookie(ticket), "") or "")
-        wants_fast = raw_decision == "approve" or (raw_auth_mode == "local_bridge" and raw_decision != "deny")
-        if (
-            not raw_pw
-            and not raw_pair
-            and wants_fast
-            and raw_fast_tok
-            and ticket
-            and csrf
-            and hmac.compare_digest(csrf, cookie_csrf)
-            and verify_local_consent_fast_token(local_fast_secret, raw_fast_tok, ticket=ticket, csrf=csrf)
-        ):
-            fast_verified = True
 
     tok_pure = _PURE_LOCAL_REQ_VAR.set(pure_local)
     tok_mob = _MOBILE_UA_REQ_VAR.set(mobile_ua)

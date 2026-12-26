@@ -3595,8 +3595,6 @@ class StandaloneOAuthProvider(OAuthProvider):  # type: ignore[misc]
         return sec
 
     def authenticate_owner(self, password: str) -> bool:
-        if not (password or "").strip() and is_verified_local_fast_approve():
-            return True
         return bool(super().authenticate_owner(password))
 
     def _render_consent_html(
@@ -3619,9 +3617,6 @@ class StandaloneOAuthProvider(OAuthProvider):  # type: ignore[misc]
             tier_key_s, "工作区内顺畅开发"
         )
         perm_desc = self._consent_permission_desc_zh(tier_key_s, tier_lbl_clean)
-        eff_fast_tok = local_fast_token
-        if not eff_fast_tok and is_current_request_pure_local() and mint_local_consent_fast_token is not None and ticket and csrf:
-            eff_fast_tok = mint_local_consent_fast_token(self._get_local_fast_secret(), ticket=ticket, csrf=csrf)
         if render_web_consent_html is not None:
             return render_web_consent_html(
                 tier_key=tier_key_s,
@@ -3637,7 +3632,7 @@ class StandaloneOAuthProvider(OAuthProvider):  # type: ignore[misc]
                 is_readonly_resource=is_readonly_resource,
                 selected_scope=selected_scope,
                 selected_ttl=selected_ttl,
-                local_fast_token=eff_fast_tok,
+                local_fast_token="",
             )
         prefix_s = str(getattr(self, "tool_prefix", "pc") or "pc")
         conn_fn = conn_info_filename_for_prefix(prefix_s)
@@ -7743,29 +7738,29 @@ def mount_standalone_status_ui(
         return _json_with_optional_cookie(diff_doc, request, minted, status_code=200 if diff_doc.get("ok") else 400)
 
     async def studio_consent_decision_ep(request: Request) -> Response:
-        is_lb = is_strict_direct_loopback(request, port)
-        cookie_ok = session_mgr.verify_token(request.cookies.get(STUDIO_SESSION_COOKIE, ""), provider)
-        if not is_lb and not cookie_ok:
-            return JSONResponse(
-                {"ok": False, "locked": True, "error": "请先解锁管理会话。"},
-                status_code=403,
-                headers={"Cache-Control": "no-store"},
-            )
         try:
             body = await request.json()
         except Exception:
             body = {}
         if not isinstance(body, dict):
             body = {}
-        csrf_hdr = str(
-            body.get("csrf")
-            or request.headers.get("x-studio-csrf")
-            or request.headers.get("x-localpc-csrf")
-            or ""
-        ).strip()
-        if not (csrf_hdr and hmac.compare_digest(csrf_hdr, local_admin_csrf)):
+        csrf_err = _verify_same_origin_and_csrf(
+            request,
+            body,
+            local_admin_csrf,
+            strict_loopback_only=False,
+            port=port,
+            local_api_token=local_api_token,
+        )
+        if csrf_err is not None:
+            return csrf_err
+        is_lb = is_strict_direct_loopback(request, port)
+        has_bearer = _has_valid_local_bearer_token(request, port, local_api_token)
+        cookie_ok = session_mgr.verify_token(request.cookies.get(STUDIO_SESSION_COOKIE, ""), provider)
+        has_sep_pw = _studio_has_separate_password(policy)
+        if not has_bearer and not cookie_ok and (not is_lb or has_sep_pw):
             return JSONResponse(
-                {"ok": False, "error": "安全校验失败：缺少有效的本机 CSRF 令牌。"},
+                {"ok": False, "locked": True, "need_unlock": True, "error": "请先解锁管理会话。"},
                 status_code=403,
                 headers={"Cache-Control": "no-store"},
             )
@@ -7794,8 +7789,9 @@ def mount_standalone_status_ui(
             provider.tier_key = policy.tier_key
             provider.tier_label = _norm_tier_label_zh(policy.dynamic_tier_label())
         is_lb = is_strict_direct_loopback(request, port)
+        has_bearer = _has_valid_local_bearer_token(request, port, local_api_token)
         cookie_ok = session_mgr.verify_token(request.cookies.get(STUDIO_SESSION_COOKIE, ""), provider)
-        if not is_lb and not cookie_ok:
+        if not has_bearer and not cookie_ok and (not is_lb or _studio_has_separate_password(policy)):
             return JSONResponse(
                 {"ok": False, "locked": True, "need_unlock": True, "error": "请先解锁管理会话。"},
                 status_code=403,

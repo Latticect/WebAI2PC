@@ -94,7 +94,7 @@ case "${FIRST_ARG}" in
         shift
         exec "${PY_BIN}" -B -c "import os,sys; p=os.environ.get('COSMOS_REPO_SRC',''); p and p not in sys.path and sys.path.insert(0,p); from cosmos_mcp.launcher.cli import main; raise SystemExit(main(sys.argv[1:]))" permissions --reset-password "$@"
         ;;
-    start|stop|status|doctor|permissions|agent-setup|uninstall|setup|daemon|stdio|identity|export-identity|import-identity|bind-desktop|vps-caddy-snippet|update|--stdio|--help|-h|--version)
+    start|panel|stop|status|doctor|permissions|agent-setup|uninstall|setup|daemon|stdio|identity|export-identity|import-identity|bind-desktop|vps-caddy-snippet|update|--stdio|--help|-h|--version)
         exec "${PY_BIN}" -B -c "import os,sys; p=os.environ.get('COSMOS_REPO_SRC',''); p and p not in sys.path and sys.path.insert(0,p); from cosmos_mcp.launcher.cli import main; raise SystemExit(main(sys.argv[1:]))" "$@"
         ;;
 esac
@@ -104,4 +104,9 @@ if [[ "$(uname -s)" == "Darwin" || ( -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" && -z
 else
     BROWSER_FLAG="--no-browser"
 fi
-exec "${PY_BIN}" -B -c "import os,sys; p=os.environ.get('COSMOS_REPO_SRC',''); p and p not in sys.path and sys.path.insert(0,p); from cosmos_mcp.launcher.cli import main; raise SystemExit(main(sys.argv[1:]))" start "${BROWSER_FLAG}" "$@"
+if [[ -t 0 && "${COSMOS_NO_MENU:-}" != "1" && "${COSMOS_NO_PAUSE:-}" != "1" && "${LOCALPC_NO_BROWSER:-}" != "1" ]]; then
+    ENTRY_CMD="panel"
+else
+    ENTRY_CMD="start"
+fi
+exec "${PY_BIN}" -B -c "import os,sys; p=os.environ.get('COSMOS_REPO_SRC',''); p and p not in sys.path and sys.path.insert(0,p); from cosmos_mcp.launcher.cli import main; raise SystemExit(main(sys.argv[1:]))" "${ENTRY_CMD}" "${BROWSER_FLAG}" "$@"

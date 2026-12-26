@@ -679,7 +679,7 @@
             <span class="pair-title">页面防伪核对码（4 位）</span>
             <span class="pair-readonly-chip">仅核对 · 无需填写</span>
           </div>
-          <div class="pair-sub">请肉眼核对此 4 位码与本机 Studio 首页「页面核对码」一致；请勿将此 4 位码填入下方 6 位动态配对码输入框。</div>
+          <div class="pair-sub">请核对此 4 位码与 WebAI2PC 管理后台审批弹窗中的核对码一致，确认本次请求来自您本人。</div>
         </div>
         <strong class="pair-code-val" id="consent-pair-code" title="页面防伪核对码（仅用于肉眼核对，无需输入）">__PAIR_CODE__</strong>
       </div>
@@ -688,82 +688,18 @@
         <input type="hidden" name="ticket" value="__TICKET__">
         <input type="hidden" name="csrf" value="__CSRF__">
 
-        <div class="opts-grid">
-          <div class="opt-group" role="radiogroup" aria-label="授权权限范围">
-            <div class="opt-title">授权权限范围</div>
-            <label class="opt-choice">
-              <input type="radio" name="grant_scope" value="default" __SCOPE_DEFAULT_ATTRS__>
-              <span>
-                <strong>默认当前工作区</strong>
-                <span class="opt-choice-sub">__SCOPE_DEFAULT_SUB__</span>
-              </span>
-            </label>
-            <label class="opt-choice">
-              <input type="radio" name="grant_scope" value="readonly" __SCOPE_READONLY_ATTRS__>
-              <span>
-                <strong>仅授予只读权限</strong>
-                <span class="opt-choice-sub">禁止修改文件或运行命令</span>
-              </span>
-            </label>
-          </div>
-
-          <div class="opt-group" role="radiogroup" aria-label="授权会话有效期">
-            <div class="opt-title">授权会话有效期</div>
-            <label class="opt-choice">
-              <input type="radio" name="session_ttl" value="30d" __TTL_30D_ATTRS__>
-              <span>
-                <strong>30 天记住设备</strong>
-                <span class="opt-choice-sub">适合主力网页端自动续期</span>
-              </span>
-            </label>
-            <label class="opt-choice">
-              <input type="radio" name="session_ttl" value="2h" __TTL_2H_ATTRS__>
-              <span>
-                <strong>本次 2 小时临时</strong>
-                <span class="opt-choice-sub">到期自动收回连接令牌</span>
-              </span>
-            </label>
-          </div>
-        </div>
-
         __ERROR_HTML__
 
-        <!-- COSMOS_LOCAL_QUICK_START -->
-        <div class="local-bridge-hero" id="local-bridge-hero">
-          <button type="submit" class="local-bridge-btn" id="local-bridge-approve-btn" name="auth_mode" value="local_bridge" formnovalidate>
-            本机一键允许连接（免输口令）
-          </button>
-          <div class="local-bridge-caption">在同一台电脑浏览器操作时点击即可通过本机回环确认，零浏览器权限弹窗</div>
+        <div class="local-bridge-hero" id="studio-approval-wait-bar" role="status" aria-live="polite">
+          <div style="font-size:14px;font-weight:700;color:var(--text);text-align:center;">等待管理后台审批</div>
+          <div class="local-bridge-caption" style="margin-top:4px;">请前往 WebAI2PC 本地管理后台（Studio）弹出的审批窗口中点击「允许连接」或「拒绝」；后台确认后本页面将自动完成跳转。</div>
         </div>
-        <!-- COSMOS_LOCAL_QUICK_END -->
 
-        <details class="alt-auth-details" id="alt-auth-details" open>
-          <summary>异地电脑、手机或云端受控浏览器（如 ChatGPT Work）操作？输入 6 位动态配对码 / 20 位口令</summary>
+        <details class="alt-auth-details" id="alt-auth-details">
+          <summary>无法打开后台弹窗？使用 20 位固定备用连接口令</summary>
           <div class="alt-auth-body">
-            <div class="dyn-code-section">
-              <div class="pw-head">
-                <label class="pw-label" for="consent-dynamic-code">填写 6 位纯数字动态配对码（非上方 4 位核对码）</label>
-                <span class="pw-hint">在 Studio 首页点「复制 6 位码」粘贴</span>
-              </div>
-              <div class="dyn-code-row">
-                <input
-                  id="consent-dynamic-code"
-                  class="pw-input dyn-code-input"
-                  type="text"
-                  name="pair_code"
-                  inputmode="numeric"
-                  maxlength="8"
-                  autocomplete="one-time-code"
-                  placeholder="输入 Studio 首页的 6 位数字配对码"
-                >
-                <button type="submit" class="btn-dyn-approve" id="pair-code-approve-btn" name="auth_mode" value="pair_code" formnovalidate>
-                  验证 6 位码连接
-                </button>
-              </div>
-            </div>
-
             <div class="pw-head">
-              <label class="pw-label" for="consent-password">或输入 20 位固定备用连接口令（不受跨设备时钟偏差影响）</label>
+              <label class="pw-label" for="consent-password">输入 20 位固定备用连接口令（不受跨设备时钟偏差影响）</label>
               <span class="pw-hint">连字符与大小写可省略</span>
             </div>
             <div class="pw-wrap">
@@ -896,13 +832,10 @@
           var activeBtn = ev.submitter || lastClickedBtn;
           formEl.setAttribute("data-submitting", "1");
           formEl.setAttribute("aria-busy", "true");
-          /* Keep submitter.disabled === false so the browser serializes name="auth_mode" value="local_bridge" into POST data. */
+          /* Keep submitter.disabled === false so the browser serializes submit button name/value into POST data. */
           for (var k = 0; k < submitBtns.length; k++) {
             submitBtns[k].classList.add("is-submitting");
             submitBtns[k].setAttribute("aria-disabled", "true");
-          }
-          if (activeBtn && (activeBtn.id === "local-bridge-approve-btn" || activeBtn.value === "local_bridge")) {
-            activeBtn.textContent = "正在通过本机确认连接，请稍候…";
           }
           if (unlockTimer) {
             window.clearTimeout(unlockTimer);
@@ -916,23 +849,18 @@
       }
 
       var alertEl = document.querySelector(".alert");
-      var dynInput = document.getElementById("consent-dynamic-code");
-      if ((dynInput || pwInput) && alertEl) {
+      if (pwInput && alertEl) {
         var det = document.getElementById("alt-auth-details");
         if (det) {
           det.open = true;
         }
-        var alertTxt = alertEl.textContent || "";
-        var focusTarget = alertTxt.indexOf("连接口令不正确") !== -1 && pwInput ? pwInput : (dynInput || pwInput);
-        if (focusTarget) {
-          try {
-            focusTarget.focus({ preventScroll: true });
-          } catch (e) {
-            focusTarget.focus();
-          }
-          if (focusTarget.scrollIntoView) {
-            focusTarget.scrollIntoView({ block: "nearest" });
-          }
+        try {
+          pwInput.focus({ preventScroll: true });
+        } catch (e) {
+          pwInput.focus();
+        }
+        if (pwInput.scrollIntoView) {
+          pwInput.scrollIntoView({ block: "nearest" });
         }
       }
 
@@ -968,9 +896,10 @@
           formEl.submit();
         };
         if (tktVal) {
-          var pollTimer = window.setInterval(function () {
+          var pollTimer = null;
+          var pollOnce = function () {
             if (pollStopped || formEl.getAttribute("data-submitting") === "1") {
-              window.clearInterval(pollTimer);
+              if (pollTimer) window.clearInterval(pollTimer);
               return;
             }
             window.fetch(statusUrl, { credentials: "same-origin", cache: "no-store" })
@@ -978,15 +907,17 @@
               .then(function (data) {
                 if (!data || pollStopped) return;
                 if (data.status === "approved" || data.status === "denied") {
-                  window.clearInterval(pollTimer);
+                  if (pollTimer) window.clearInterval(pollTimer);
                   submitStudioDecision(data.status);
                 } else if (data.status === "expired") {
                   pollStopped = true;
-                  window.clearInterval(pollTimer);
+                  if (pollTimer) window.clearInterval(pollTimer);
                 }
               })
               .catch(function () {});
-          }, 2000);
+          };
+          pollOnce();
+          pollTimer = window.setInterval(pollOnce, 1500);
         }
       }
     })();

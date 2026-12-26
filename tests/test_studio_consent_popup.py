@@ -48,6 +48,7 @@ def _start_oauth_consent(client: TestClient, state: str = "st_popup_1") -> tuple
     parsed = urlsplit(loc)
     consent_r = client.get(f"{parsed.path}?{parsed.query}")
     assert consent_r.status_code == 200, consent_r.text
+    assert "connect-src 'self'" in (consent_r.headers.get("content-security-policy") or "")
     ticket, csrf = _extract_consent_hidden_fields(consent_r.text)
     return ticket, csrf, consent_r.text
 
@@ -75,8 +76,34 @@ def test_studio_popup_approve_deny_and_backup_password(tmp_path: Path) -> None:
         assert csrf_m, "Missing Studio CSRF token in boot JSON"
         studio_csrf = csrf_m.group(1)
 
-        # 1) Start OAuth flow -> pending consent appears in /api/studio/poll WITHOUT leaking raw ticket/csrf
-        ticket, form_csrf, _ = _start_oauth_consent(client, state="st_allow_1")
+        # 1) Start OAuth flow -> /consent page must NOT contain 6-digit pair code or one-click allow button
+        ticket, form_csrf, consent_html = _start_oauth_consent(client, state="st_allow_1")
+        assert 'id="consent-dynamic-code"' not in consent_html
+        assert 'id="pair-code-approve-btn"' not in consent_html
+        assert 'id="local-bridge-approve-btn"' not in consent_html
+        assert 'id="local-bridge-hero"' not in consent_html
+        assert 'class="opts-grid"' not in consent_html
+        assert 'id="studio-approval-wait-bar"' in consent_html
+        assert 'id="consent-password"' in consent_html
+
+        # Direct POST with removed local_bridge / pair_code modes must be rejected
+        lb_reject = client.post(
+            "/consent",
+            headers={"Accept": "application/json", "Origin": f"http://127.0.0.1:{port}"},
+            data={"ticket": ticket, "csrf": form_csrf, "auth_mode": "local_bridge"},
+            follow_redirects=False,
+        )
+        assert lb_reject.status_code == 403
+        assert lb_reject.json().get("reason") == "one_click_only_in_studio"
+
+        pair_reject = client.post(
+            "/consent",
+            headers={"Accept": "application/json", "Origin": f"http://127.0.0.1:{port}"},
+            data={"ticket": ticket, "csrf": form_csrf, "auth_mode": "pair_code", "pair_code": "123456"},
+            follow_redirects=False,
+        )
+        assert pair_reject.status_code == 403
+
         poll_r = client.get("/api/studio/poll")
         assert poll_r.status_code == 200
         pending = poll_r.json()["pending_consents"]
@@ -92,12 +119,19 @@ def test_studio_popup_approve_deny_and_backup_password(tmp_path: Path) -> None:
         st0 = client.get("/consent/status", params={"ticket": ticket})
         assert st0.status_code == 200 and st0.json() == {"status": "pending"}
 
-        # 2) Decision endpoint rejects missing CSRF
+        # 2) Decision endpoint rejects missing CSRF and foreign Origin
         bad_dec = client.post(
             "/api/studio/consent/decision",
             json={"ticket_ref": ticket_ref, "decision": "allow"},
         )
         assert bad_dec.status_code == 403
+
+        bad_origin = client.post(
+            "/api/studio/consent/decision",
+            headers={"X-Studio-Csrf": studio_csrf, "Origin": "https://evil.example"},
+            json={"ticket_ref": ticket_ref, "decision": "allow"},
+        )
+        assert bad_origin.status_code == 403
 
         # 3) Approve via Studio popup API
         ok_dec = client.post(
@@ -160,3 +194,71 @@ def test_studio_popup_approve_deny_and_backup_password(tmp_path: Path) -> None:
         q_deny = parse_qs(urlsplit(post_deny.headers["location"]).query)
         assert q_deny["error"] == ["access_denied"] and q_deny["state"] == ["st_deny_1"]
         assert time.time() > 0
+
+
+def test_studio_consent_decision_requires_login_when_separate_password_set(
+    tmp_path: Path, monkeypatch
+) -> None:
+    ws_dir = tmp_path / "ws_auth"
+    ws_dir.mkdir()
+    st_dir = tmp_path / "state_auth"
+    studio_pw = "ConsentAdminPass#2026"
+    monkeypatch.setenv("COSMOS_STUDIO_PASSWORD", studio_pw)
+    port = 18611
+    app = create_standalone_app(
+        workspace=str(ws_dir),
+        state_dir=str(st_dir),
+        port=port,
+        tunnel_mode="local",
+    )
+    with TestClient(app, base_url=f"http://127.0.0.1:{port}", client=("127.0.0.1", 52101)) as client:
+        root_html = client.get("/").text
+        csrf_m = re.search(r'"csrf_token"\s*:\s*"([^"]+)"', root_html)
+        assert csrf_m
+        studio_csrf = csrf_m.group(1)
+
+        ticket, form_csrf, _ = _start_oauth_consent(client, state="st_auth_1")
+
+        # Unauthenticated loopback must be blocked when separate Studio password is set
+        poll_locked = client.get("/api/studio/poll")
+        assert poll_locked.status_code == 403 and poll_locked.json().get("locked") is True
+
+        dec_locked = client.post(
+            "/api/studio/consent/decision",
+            headers={"X-Studio-Csrf": studio_csrf, "Origin": f"http://127.0.0.1:{port}"},
+            json={"ticket_ref": "0" * 24, "decision": "allow"},
+        )
+        assert dec_locked.status_code == 403 and dec_locked.json().get("locked") is True
+
+        # Unlock with separate Studio password -> now poll & decision succeed
+        unlock_r = client.post(
+            "/api/studio/unlock",
+            headers={"X-Studio-Csrf": studio_csrf, "Origin": f"http://127.0.0.1:{port}"},
+            json={"password": studio_pw},
+        )
+        assert unlock_r.status_code == 200 and unlock_r.json()["ok"] is True
+
+        poll_ok = client.get("/api/studio/poll")
+        assert poll_ok.status_code == 200
+        ticket_ref = poll_ok.json()["pending_consents"][0]["ticket_ref"]
+
+        dec_ok = client.post(
+            "/api/studio/consent/decision",
+            headers={"X-Studio-Csrf": studio_csrf, "Origin": f"http://127.0.0.1:{port}"},
+            json={"ticket_ref": ticket_ref, "decision": "allow"},
+        )
+        assert dec_ok.status_code == 200 and dec_ok.json()["ok"] is True
+
+        post_ok = client.post(
+            "/consent",
+            data={
+                "ticket": ticket,
+                "csrf": form_csrf,
+                "auth_mode": "studio_approval",
+                "decision": "approve",
+            },
+            follow_redirects=False,
+        )
+        assert post_ok.status_code == 302
+        q_ok = parse_qs(urlsplit(post_ok.headers["location"]).query)
+        assert "code" in q_ok and q_ok["state"] == ["st_auth_1"]

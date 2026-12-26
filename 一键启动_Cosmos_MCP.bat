@@ -20,6 +20,10 @@ set "COSMOS_STATE_ROOT=%COSMOS_MCP_STATE_DIR%"
 if not defined COSMOS_STATE_ROOT set "COSMOS_STATE_ROOT=%LOCALPC_MCP_STATE_DIR%"
 if not defined COSMOS_STATE_ROOT set "COSMOS_STATE_ROOT=%LOCALAPPDATA%\CosmosMCP"
 
+set "_COSMOS_CMD=panel"
+if defined _COSMOS_SILENT set "_COSMOS_CMD=start"
+if defined COSMOS_NO_MENU set "_COSMOS_CMD=start"
+
 if not defined _COSMOS_PASSTHROUGH if not defined _COSMOS_SILENT (
     echo 正在启动 Cosmos MCP 本地服务与控制面板（首次运行将自动准备独立运行环境并开启加密连接通道）...
 )
@@ -31,7 +35,7 @@ if exist "%~dp0python-embed\python.exe" (
         if defined _COSMOS_PASSTHROUGH (
             "%~dp0python-embed\python.exe" -B -c "import os,sys; p=os.environ.get('COSMOS_REPO_SRC',''); p and p not in sys.path and sys.path.insert(0,p); from cosmos_mcp.launcher.cli import main; a=sys.argv[1:]; c=a[0].lower() if a else ''; a=(['start','--restart']+a[1:]) if c=='restart' else (['permissions','--reset-password']+a[1:]) if c=='reset-password' else a; raise SystemExit(main(a))" %*
         ) else (
-            "%~dp0python-embed\python.exe" -B -c "import os,sys; p=os.environ.get('COSMOS_REPO_SRC',''); p and p not in sys.path and sys.path.insert(0,p); from cosmos_mcp.launcher.cli import main; raise SystemExit(main(sys.argv[1:]))" start --open-browser %*
+            "%~dp0python-embed\python.exe" -B -c "import os,sys; p=os.environ.get('COSMOS_REPO_SRC',''); p and p not in sys.path and sys.path.insert(0,p); from cosmos_mcp.launcher.cli import main; raise SystemExit(main(sys.argv[1:]))" %_COSMOS_CMD% --open-browser %*
         )
         goto :after_run
     )
@@ -44,7 +48,7 @@ if exist "%COSMOS_STATE_ROOT%\python-embed\python.exe" (
         if defined _COSMOS_PASSTHROUGH (
             "%COSMOS_STATE_ROOT%\python-embed\python.exe" -B -c "import os,sys; p=os.environ.get('COSMOS_REPO_SRC',''); p and p not in sys.path and sys.path.insert(0,p); from cosmos_mcp.launcher.cli import main; a=sys.argv[1:]; c=a[0].lower() if a else ''; a=(['start','--restart']+a[1:]) if c=='restart' else (['permissions','--reset-password']+a[1:]) if c=='reset-password' else a; raise SystemExit(main(a))" %*
         ) else (
-            "%COSMOS_STATE_ROOT%\python-embed\python.exe" -B -c "import os,sys; p=os.environ.get('COSMOS_REPO_SRC',''); p and p not in sys.path and sys.path.insert(0,p); from cosmos_mcp.launcher.cli import main; raise SystemExit(main(sys.argv[1:]))" start --open-browser %*
+            "%COSMOS_STATE_ROOT%\python-embed\python.exe" -B -c "import os,sys; p=os.environ.get('COSMOS_REPO_SRC',''); p and p not in sys.path and sys.path.insert(0,p); from cosmos_mcp.launcher.cli import main; raise SystemExit(main(sys.argv[1:]))" %_COSMOS_CMD% --open-browser %*
         )
         goto :after_run
     )
@@ -59,7 +63,7 @@ if exist "%COSMOS_STATE_ROOT%\.venv\Scripts\python.exe" (
         if defined _COSMOS_PASSTHROUGH (
             "%COSMOS_STATE_ROOT%\.venv\Scripts\python.exe" -B -c "import os,sys; p=os.environ.get('COSMOS_REPO_SRC',''); p and p not in sys.path and sys.path.insert(0,p); from cosmos_mcp.launcher.cli import main; a=sys.argv[1:]; c=a[0].lower() if a else ''; a=(['start','--restart']+a[1:]) if c=='restart' else (['permissions','--reset-password']+a[1:]) if c=='reset-password' else a; raise SystemExit(main(a))" %*
         ) else (
-            "%COSMOS_STATE_ROOT%\.venv\Scripts\python.exe" -B -c "import os,sys; p=os.environ.get('COSMOS_REPO_SRC',''); p and p not in sys.path and sys.path.insert(0,p); from cosmos_mcp.launcher.cli import main; raise SystemExit(main(sys.argv[1:]))" start --open-browser %*
+            "%COSMOS_STATE_ROOT%\.venv\Scripts\python.exe" -B -c "import os,sys; p=os.environ.get('COSMOS_REPO_SRC',''); p and p not in sys.path and sys.path.insert(0,p); from cosmos_mcp.launcher.cli import main; raise SystemExit(main(sys.argv[1:]))" %_COSMOS_CMD% --open-browser %*
         )
         goto :after_run
     )
@@ -76,7 +80,7 @@ if defined COSMOS_PY_LAUNCHER (
     if defined _COSMOS_PASSTHROUGH (
         "%COSMOS_PY_LAUNCHER%" -3 -B -c "import os,sys; p=os.environ.get('COSMOS_REPO_SRC',''); p and p not in sys.path and sys.path.insert(0,p); from cosmos_mcp.launcher.cli import main; a=sys.argv[1:]; c=a[0].lower() if a else ''; a=(['start','--restart']+a[1:]) if c=='restart' else (['permissions','--reset-password']+a[1:]) if c=='reset-password' else a; raise SystemExit(main(a))" %*
     ) else (
-        "%COSMOS_PY_LAUNCHER%" -3 -B -c "import os,sys; p=os.environ.get('COSMOS_REPO_SRC',''); p and p not in sys.path and sys.path.insert(0,p); from cosmos_mcp.launcher.cli import main; raise SystemExit(main(sys.argv[1:]))" start --open-browser %*
+        "%COSMOS_PY_LAUNCHER%" -3 -B -c "import os,sys; p=os.environ.get('COSMOS_REPO_SRC',''); p and p not in sys.path and sys.path.insert(0,p); from cosmos_mcp.launcher.cli import main; raise SystemExit(main(sys.argv[1:]))" %_COSMOS_CMD% --open-browser %*
     )
     goto :after_run
 )
@@ -125,7 +129,7 @@ if not defined COSMOS_PY_EXE (
 if defined _COSMOS_PASSTHROUGH (
     "%COSMOS_PY_EXE%" -B -c "import os,sys; p=os.environ.get('COSMOS_REPO_SRC',''); p and p not in sys.path and sys.path.insert(0,p); from cosmos_mcp.launcher.cli import main; a=sys.argv[1:]; c=a[0].lower() if a else ''; a=(['start','--restart']+a[1:]) if c=='restart' else (['permissions','--reset-password']+a[1:]) if c=='reset-password' else a; raise SystemExit(main(a))" %*
 ) else (
-    "%COSMOS_PY_EXE%" -B -c "import os,sys; p=os.environ.get('COSMOS_REPO_SRC',''); p and p not in sys.path and sys.path.insert(0,p); from cosmos_mcp.launcher.cli import main; raise SystemExit(main(sys.argv[1:]))" start --open-browser %*
+    "%COSMOS_PY_EXE%" -B -c "import os,sys; p=os.environ.get('COSMOS_REPO_SRC',''); p and p not in sys.path and sys.path.insert(0,p); from cosmos_mcp.launcher.cli import main; raise SystemExit(main(sys.argv[1:]))" %_COSMOS_CMD% --open-browser %*
 )
 
 :after_run
@@ -144,10 +148,10 @@ if defined COSMOS_NO_PAUSE set "_COSMOS_SILENT=1"
 if defined LOCALPC_NO_BROWSER set "_COSMOS_SILENT=1"
 if defined PYTEST_CURRENT_TEST set "_COSMOS_SILENT=1"
 if "%~1"=="" exit /b 0
-for %%S in (start stop restart status doctor permissions agent-setup reset-password uninstall setup daemon stdio identity export-identity import-identity bind-desktop vps-caddy-snippet update --stdio --help -h --version) do (
+for %%S in (start panel stop restart status doctor permissions agent-setup reset-password uninstall setup daemon stdio identity export-identity import-identity bind-desktop vps-caddy-snippet update --stdio --help -h --version) do (
     if /i "%~1"=="%%~S" set "_COSMOS_PASSTHROUGH=1"
 )
-if defined _COSMOS_PASSTHROUGH if /i not "%~1"=="start" set "_COSMOS_SILENT=1"
+if defined _COSMOS_PASSTHROUGH if /i not "%~1"=="start" if /i not "%~1"=="panel" set "_COSMOS_SILENT=1"
 :inspect_cli_loop
 if "%~1"=="" exit /b 0
 if /i "%~1"=="--no-browser" set "_COSMOS_SILENT=1"

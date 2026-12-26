@@ -2686,7 +2686,7 @@ class OAuthProvider:
             r_scheme = (urlsplit(str(redirect_uri)).scheme or "").strip().lower()
             if r_scheme and r_scheme not in ("http", "https") and re.match(r"^[a-z][a-z0-9+.-]*$", r_scheme):
                 actions.append(f"{r_scheme}:")
-        return f"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action {' '.join(actions)}"
+        return f"default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action {' '.join(actions)}"
 
     def _resolve_totp_state_root(self) -> Optional[Path]:
         explicit_sr = getattr(self, "_state_root", None) or getattr(self, "state_root", None)
@@ -3570,7 +3570,7 @@ class OAuthProvider:
                     "Content-Security-Policy": f"{dyn_csp}; script-src 'nonce-{nonce}'",
                 }
                 fallback_banner = (
-                    "检测到浏览器代理接管了 127.0.0.1 回环请求，已为您展开下方 6 位动态配对码输入框（在任务栏托盘或本地面板即可查看）"
+                    "请在 WebAI2PC 本地管理后台（Studio）弹窗中允许连接，或展开下方输入 20 位固定备用连接口令。"
                     if request.query_params.get("bridge_fallback") == "1"
                     else ""
                 )
@@ -3793,73 +3793,22 @@ class OAuthProvider:
                 if raw_auth_mode == "studio_approval":
                     return await _rerender_pair_code_prompt("尚未在本地 Studio 弹窗中点击允许，请先在后台确认或输入 20 位备用口令")
 
-            # Step 2: Public `POST /consent` `auth_mode="local_bridge"` -> top-level `302` to `http://127.0.0.1:{local_port}/oauth/local-bridge`
-            if raw_auth_mode == "local_bridge" and not _ow.is_verified_local_fast_approve() and not has_typed_creds:
-                if _ow.is_current_request_remote_hub():
-                    if "text/html" in (request.headers.get("accept") or "").lower():
-                        return await _rerender_pair_code_prompt(
-                            "当前为云服务器主站模式，请在下方输入本地 Studio 面板上的 6 位动态配对码或 20 位连接口令完成验证"
-                        )
-                    return JSONResponse(
-                        {"error": "invalid_consent", "reason": "remote_hub_requires_pair_code"},
-                        status_code=403,
-                        headers=headers,
+            # One-click authorization is strictly handled in the authenticated Studio backend popup.
+            if raw_auth_mode == "local_bridge":
+                if "text/html" in (request.headers.get("accept") or "").lower():
+                    return await _rerender_pair_code_prompt(
+                        "一键授权仅限 WebAI2PC 本地管理后台（Studio）弹窗内操作，请前往后台点击允许，或输入 20 位固定备用连接口令。"
                     )
-                if not req_origin or req_origin not in allowed_origins:
-                    LOGGER.warning("local_bridge fallback/rejected due to missing Origin: %r not in %r", req_origin, sorted(allowed_origins))
-                    if "text/html" in (request.headers.get("accept") or "").lower():
-                        return await _rerender_pair_code_prompt(
-                            "检测到浏览器隐私设置隐藏了来源头（Origin），无法使用免密回环快捷通道，请在下方输入 6 位动态配对码或连接口令完成确认"
-                        )
-                    return self.consent_message(
-                        request,
-                        "invalid_consent",
-                        "origin_mismatch",
-                        "本机桥接来源域名校验失败，请从绑定的官方连接地址重新发起。",
-                        403,
-                        headers,
-                    )
-                params_lb = AuthorizationParams.model_validate(pending["params"])
-                tkt_exp_lb = float(pending.get("expires_at") or (time.time() + 600))
-                pending["selected_scope"] = sel_scope_str
-                pending["selected_ttl"] = sel_ttl_str
-                self.store.put("consent", ticket, pending, tkt_exp_lb)
-
-                pub_complete_url = self._public_complete_url(request, pending)
-                bridge_nonce = _ow.mint_signed_local_bridge_token(
-                    self._bridge_hmac_secret(),
-                    kind="nonce",
-                    ticket=ticket,
-                    oauth_state=str(params_lb.state or ""),
-                    client_id=str(pending["client_id"]),
-                    redirect_uri=str(params_lb.redirect_uri),
+                return JSONResponse(
+                    {"error": "invalid_consent", "reason": "one_click_only_in_studio"},
+                    status_code=403,
+                    headers=headers,
                 )
-                self.store.put(
-                    "local_bridge_nonce",
-                    bridge_nonce,
-                    {
-                        "ticket": ticket,
-                        "public_complete_url": pub_complete_url,
-                        "gateway_base_url": active_gw.base_url,
-                        "grant_scope": sel_scope_str,
-                        "session_ttl": sel_ttl_str,
-                        "consent_session_hash": exp_sess_hash,
-                        "client_id": str(pending["client_id"]),
-                        "oauth_state": str(params_lb.state or ""),
-                        "redirect_uri": str(params_lb.redirect_uri),
-                    },
-                    time.time() + _ow.LOCAL_BRIDGE_TTL_SEC,
-                )
-                local_bridge_url = (
-                    f"http://127.0.0.1:{int(self.local_port)}/oauth/local-bridge?"
-                    + urlencode({"ticket": ticket, "nonce": bridge_nonce})
-                )
-                return RedirectResponse(local_bridge_url, status_code=302, headers=headers)
 
             eff_decision = (
                 "approve"
                 if (
-                    raw_auth_mode in ("password", "pair_code", "dynamic_code", "local_bridge")
+                    raw_auth_mode in ("password", "pair_code", "dynamic_code")
                     or (not raw_decision and has_typed_creds)
                 )
                 else raw_decision
@@ -3876,15 +3825,14 @@ class OAuthProvider:
                     headers=headers,
                 )
 
-            if not req_origin and not _ow.is_verified_local_fast_approve() and not has_typed_creds:
+            if not req_origin and not has_typed_creds:
                 if "text/html" in (request.headers.get("accept") or "").lower():
                     return await _rerender_pair_code_prompt(
-                        "检测到浏览器隐私设置隐藏了来源头（Origin），请在下方输入 6 位动态配对码或连接口令完成确认"
+                        "请前往 WebAI2PC 本地管理后台（Studio）弹窗中点击允许，或输入 20 位固定备用连接口令完成确认。"
                     )
 
             expected_pair_code = str(pending.get("pair_code") or derive_consent_pair_code(ticket)).strip().upper()
             compact_pair_in = re.sub(r"[\s-]+", "", raw_pair_in)
-            compact_pw_in = re.sub(r"[\s-]+", "", raw_pw)
 
             glob_locked_pre, glob_wait_pre = self.store.check_global_auth_lockout()
             if glob_locked_pre:
@@ -3896,55 +3844,18 @@ class OAuthProvider:
                 if "text/html" not in (request.headers.get("accept") or "").lower():
                     return JSONResponse(payload_glob, status_code=429, headers=headers)
                 return HTMLResponse(
-                    f"<h1>请求过于频繁</h1><p>口令或配对码连续输错次数过多，请等待 {glob_wait_pre} 秒后重试。</p>",
+                    f"<h1>请求过于频繁</h1><p>口令连续输错次数过多，请等待 {glob_wait_pre} 秒后重试。</p>",
                     status_code=429,
                     headers=headers,
                 )
 
-            # Support 6-digit Studio dynamic pairing code (`pair_code` / `dynamic_code` / 6-digit `password`) OR 20-char owner password
+            # 6-digit dynamic pairing code has been removed; only Studio popup approval or 20-char backup password are accepted.
             authed_ok = False
             auth_err_msg = ""
-            if raw_auth_mode in ("pair_code", "dynamic_code") or (compact_pair_in and len(compact_pair_in) == 6 and compact_pair_in.isdigit()):
-                cand_6 = compact_pair_in or compact_pw_in
-                if self.verify_dynamic_code(cand_6):
-                    authed_ok = True
-                elif not compact_pair_in and raw_pw.strip() and self.authenticate_owner(raw_pw):
-                    authed_ok = True
-                else:
-                    auth_err_msg = "6 位动态配对码不正确或已刷新"
+            if raw_auth_mode in ("pair_code", "dynamic_code") or (compact_pair_in and compact_pair_in.isdigit()):
+                auth_err_msg = "6 位动态配对码已停用，请在 Studio 后台弹窗确认或输入 20 位固定备用连接口令"
             else:
-                if (
-                    compact_pair_in
-                    and expected_pair_code
-                    and expected_pair_code != "----"
-                    and not hmac.compare_digest(compact_pair_in.upper(), expected_pair_code)
-                ):
-                    if "text/html" not in (request.headers.get("accept") or "").lower():
-                        return JSONResponse({"error": "pair_code_mismatch"}, status_code=403, headers=headers)
-                    client = await self.get_client(str(pending["client_id"]))
-                    nonce = secrets.token_urlsafe(16)
-                    page_headers = {
-                        **headers,
-                        "Referrer-Policy": "same-origin",
-                        "Content-Security-Policy": f"{base_csp}; script-src 'nonce-{nonce}'",
-                    }
-                    page = self._render_consent_html(
-                        client_name=(client.client_name if client else "") or "AI 客户端",
-                        consent_path=consent_path,
-                        ticket=ticket,
-                        csrf=csrf,
-                        nonce=nonce,
-                        pair_code=expected_pair_code,
-                        error_banner="4 位核对码与当前授权请求不一致，请重新查看 Studio 面板中的实时核对码",
-                        is_readonly_resource=is_readonly_resource_url(eff_res_p),
-                        selected_scope=sel_scope_str,
-                        selected_ttl=sel_ttl_str,
-                    )
-                    return HTMLResponse(page, status_code=403, headers=page_headers)
-
-                if self.authenticate_owner(raw_pw) or (
-                    len(compact_pw_in) == 6 and compact_pw_in.isdigit() and self.verify_dynamic_code(compact_pw_in)
-                ):
+                if self.authenticate_owner(raw_pw):
                     authed_ok = True
                 else:
                     auth_err_msg = "连接口令不正确"

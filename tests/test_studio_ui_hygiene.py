@@ -300,9 +300,9 @@ def test_studio_and_consent_contrast_across_all_style_packs_and_themes(tmp_path:
             driver.goto(consent_url, wait_studio_ready=False)
             driver.evaluate(
                 """() => {
-                    const hero = document.getElementById('local-bridge-hero');
-                    if (hero) hero.style.display = 'block';
-                    const btn = document.getElementById('local-bridge-approve-btn');
+                    const det = document.getElementById('alt-auth-details');
+                    if (det) det.open = true;
+                    const btn = document.getElementById('password-approve-btn');
                     if (btn) btn.style.transition = 'none';
                 }"""
             )
@@ -312,13 +312,13 @@ def test_studio_and_consent_contrast_across_all_style_packs_and_themes(tmp_path:
                     cr_val = driver.evaluate(
                         f"""() => {{
                             {_CONTRAST_HELPER_JS}
-                            const btn = document.getElementById('local-bridge-approve-btn');
+                            const btn = document.getElementById('password-approve-btn');
                             const fg = parseRgb(getComputedStyle(btn).color);
                             const bg = effectiveBg(btn);
                             return contrastRatio(fg, bg);
                         }}"""
                     )
-                    assert cr_val >= 4.5, f"/consent #local-bridge-approve-btn contrast {cr_val} < 4.5 on {pack}:{theme}"
+                    assert cr_val >= 4.5, f"/consent #password-approve-btn contrast {cr_val} < 4.5 on {pack}:{theme}"
 
             driver.set_viewport(390, 844, mobile=True, device_scale_factor=2)
             _check_overflow_and_jargon(driver, context_label="consent@390x844")

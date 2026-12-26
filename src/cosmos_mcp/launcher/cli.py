@@ -2513,6 +2513,213 @@ def _cmd_update(args: argparse.Namespace) -> int:
     return 0
 
 
+_MAX_PANEL_UPDATE_ZIP_BYTES = 80 * 1024 * 1024
+_PANEL_UPDATE_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_PANEL_UPDATE_KEEP_NAMES = frozenset({"python-embed", ".venv"})
+
+
+def update_install_dir_from_github(
+    install_dir: Path,
+    *,
+    repo: str = "",
+    branch: str = "",
+) -> Dict[str, Any]:
+    """Pull latest code from GitHub and overwrite `install_dir` (preserving `.venv` & `python-embed`)."""
+    eff_repo = (repo or os.environ.get("COSMOS_GITHUB_REPO") or "Latticect/WebAI2PC").strip()
+    eff_branch = (branch or os.environ.get("COSMOS_GITHUB_BRANCH") or "main").strip()
+    if not _PANEL_UPDATE_REPO_RE.match(eff_repo):
+        return {"ok": False, "error": f"无效的 GitHub 仓库名: {eff_repo}"}
+    if not eff_branch or ".." in eff_branch or any(ch.isspace() for ch in eff_branch):
+        return {"ok": False, "error": f"无效的分支名: {eff_branch}"}
+
+    dest = Path(install_dir).resolve()
+    if not dest.is_dir():
+        return {"ok": False, "error": f"安装目录不存在: {dest}"}
+
+    if (dest / ".git").exists() and shutil.which("git"):
+        r_fetch = subprocess.run(
+            ["git", "-C", str(dest), "fetch", "origin", eff_branch],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if r_fetch.returncode != 0:
+            return {
+                "ok": False,
+                "method": "git",
+                "repo": eff_repo,
+                "branch": eff_branch,
+                "error": (r_fetch.stderr or r_fetch.stdout or "git fetch 失败").strip(),
+            }
+        r_reset = subprocess.run(
+            ["git", "-C", str(dest), "reset", "--hard", f"origin/{eff_branch}"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if r_reset.returncode != 0:
+            return {
+                "ok": False,
+                "method": "git",
+                "repo": eff_repo,
+                "branch": eff_branch,
+                "error": (r_reset.stderr or r_reset.stdout or "git reset 失败").strip(),
+            }
+        return {"ok": True, "method": "git", "repo": eff_repo, "branch": eff_branch}
+
+    import urllib.request
+    import zipfile
+
+    url = f"https://github.com/{eff_repo}/archive/refs/heads/{eff_branch}.zip"
+    try:
+        with tempfile.TemporaryDirectory(prefix="cosmos_upd_") as tmp_s:
+            tmp_dir = Path(tmp_s)
+            zip_path = tmp_dir / "repo.zip"
+            req = urllib.request.Request(url, headers={"User-Agent": "CosmosMCP-Updater"})
+            total = 0
+            with urllib.request.urlopen(req, timeout=60) as resp, open(zip_path, "wb") as fh:
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > _MAX_PANEL_UPDATE_ZIP_BYTES:
+                        return {"ok": False, "method": "zip", "error": "更新包超过 80 MiB 大小限制"}
+                    fh.write(chunk)
+
+            extract_root = tmp_dir / "extracted"
+            extract_root.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                for member in zf.infolist():
+                    norm = os.path.normpath(member.filename)
+                    if os.path.isabs(norm) or norm.startswith("..") or "/../" in f"/{norm.replace(os.sep, '/')}/":
+                        return {"ok": False, "method": "zip", "error": f"检测到不安全的压缩包路径: {member.filename}"}
+                zf.extractall(extract_root)
+
+            entries = [p for p in extract_root.iterdir() if p.is_dir()]
+            src_root = entries[0] if len(entries) == 1 else extract_root
+            copied = 0
+            for item in src_root.iterdir():
+                if item.name in _PANEL_UPDATE_KEEP_NAMES:
+                    continue
+                target = dest / item.name
+                if item.is_dir():
+                    shutil.copytree(item, target, dirs_exist_ok=True)
+                else:
+                    shutil.copy2(item, target)
+                copied += 1
+            return {"ok": True, "method": "zip", "repo": eff_repo, "branch": eff_branch, "copied": copied}
+    except Exception as exc:
+        return {"ok": False, "method": "zip", "repo": eff_repo, "branch": eff_branch, "error": str(exc)}
+
+
+def _cmd_panel(args: argparse.Namespace) -> int:
+    """Start the background service and open an interactive terminal management panel."""
+    rc_start = _cmd_setup_or_start(args, is_setup=False)
+    if rc_start != 0:
+        return rc_start
+
+    if (
+        getattr(args, "json", False)
+        or os.environ.get("COSMOS_NO_MENU") == "1"
+        or os.environ.get("COSMOS_NO_PAUSE") == "1"
+        or bool(os.environ.get("PYTEST_CURRENT_TEST"))
+        or not sys.stdin.isatty()
+    ):
+        return 0
+
+    common_flags: List[str] = []
+    if getattr(args, "state_dir", None):
+        common_flags.extend(["--state-dir", str(args.state_dir)])
+    eff_prefix = _norm_prefix(getattr(args, "prefix", "pc"))
+    if eff_prefix and eff_prefix != "pc":
+        common_flags.extend(["--prefix", eff_prefix])
+    port_val = int(getattr(args, "port", 0) or 0)
+    browser_flag = "--no-browser" if getattr(args, "no_browser", False) else "--open-browser"
+
+    def _run_sub_cli(sub_argv: List[str]) -> int:
+        boot_code = (
+            "import os,sys; p=os.environ.get('COSMOS_REPO_SRC',''); "
+            "p and p not in sys.path and sys.path.insert(0,p); "
+            "from cosmos_mcp.launcher.cli import main; raise SystemExit(main(sys.argv[1:]))"
+        )
+        res = subprocess.run([sys.executable, "-B", "-c", boot_code, *common_flags, *sub_argv], check=False)
+        return int(res.returncode)
+
+    def _resolve_install_dir() -> Optional[Path]:
+        repo_src = str(os.environ.get("COSMOS_REPO_SRC") or "").strip()
+        if repo_src:
+            cand = Path(repo_src).resolve()
+            if cand.name == "src" and cand.parent.is_dir():
+                return cand.parent
+            if (cand / "cosmos_mcp").is_dir() and cand.parent.is_dir():
+                return cand.parent
+        return find_repo_root()
+
+    while True:
+        print("")
+        print("========================================")
+        print("  WebAI2PC / Cosmos MCP 管理面板")
+        print("========================================")
+        print("  1. 启动 / 重启服务")
+        print("  2. 关闭服务")
+        print("  3. 查看运行状态")
+        print("  4. 从 GitHub 更新并重启（自动拉取覆盖）")
+        print("  0. 退出面板（后台服务保持运行）")
+        print("========================================")
+        try:
+            choice = input("请选择操作 [0-4]: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print("\n已退出管理面板，后台服务仍保持运行。")
+            return 0
+
+        if choice == "1":
+            extra = ["--restart", browser_flag]
+            if port_val > 0:
+                extra.extend(["--port", str(port_val)])
+            rc = _run_sub_cli(["start", *extra])
+            if rc != 0:
+                print("启动/重启失败，请查看上方提示信息。")
+        elif choice == "2":
+            rc = _run_sub_cli(["stop"])
+            if rc != 0:
+                print("关闭服务失败，请查看上方提示信息。")
+        elif choice == "3":
+            rc = _run_sub_cli(["status"])
+            if rc != 0:
+                print("获取状态失败，请查看上方提示信息。")
+        elif choice == "4":
+            print("正在停止后台服务以便更新...")
+            _run_sub_cli(["stop"])
+            install_dir = _resolve_install_dir()
+            if install_dir is None:
+                print("更新失败：未定位到项目安装目录。")
+                continue
+            repo_disp = (os.environ.get("COSMOS_GITHUB_REPO") or "Latticect/WebAI2PC").strip()
+            branch_disp = (os.environ.get("COSMOS_GITHUB_BRANCH") or "main").strip()
+            print(f"正在从 GitHub ({repo_disp}@{branch_disp}) 拉取最新代码并覆盖...")
+            upd = update_install_dir_from_github(install_dir, repo=repo_disp, branch=branch_disp)
+            if upd.get("ok"):
+                if upd.get("method") == "git":
+                    print("Git 更新完成。")
+                else:
+                    print(f"已从 {upd.get('repo')}@{upd.get('branch')} 覆盖更新 {upd.get('copied')} 个顶层条目（用户数据与 python-embed 已保留）。")
+                print("正在重新启动服务...")
+                extra = ["--restart", browser_flag]
+                if port_val > 0:
+                    extra.extend(["--port", str(port_val)])
+                rc = _run_sub_cli(["start", *extra])
+                if rc != 0:
+                    print("更新后重启失败，请查看上方提示信息。")
+            else:
+                print(f"更新失败：{upd.get('error') or '未知错误'}")
+        elif choice == "0":
+            print("已退出管理面板，后台服务仍保持运行。")
+            return 0
+        else:
+            print("无效选项，请输入 0~4。")
+
+
 def _cmd_agent_setup(args: argparse.Namespace) -> int:
     """Non-interactive deployment command; `--guide` prints recommended commands without starting."""
     if not getattr(args, "guide", False):
@@ -3100,6 +3307,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     for sub_name, desc in (
         ("setup", "运行配置向导或非交互初始化启动"),
         ("start", "启动后台常驻服务与连接通道"),
+        ("panel", "启动后台服务并进入交互式管理面板"),
         ("daemon", "启动后台常驻守护服务与连接通道"),
         ("agent-setup", "非交互部署并启动后台服务；--guide 仅输出配置说明"),
     ):
@@ -3335,6 +3543,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return _cmd_setup_or_start(args, is_setup=True)
     if cmd in ("start", "daemon"):
         return _cmd_setup_or_start(args, is_setup=False)
+    if cmd == "panel":
+        return _cmd_panel(args)
     if cmd == "status":
         return _cmd_status(args)
     if cmd == "permissions":
