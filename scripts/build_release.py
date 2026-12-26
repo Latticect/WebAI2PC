@@ -48,6 +48,9 @@ REQUIRED_ROOT_FILES: Tuple[str, ...] = (
     "CONTRIBUTING.md",
     ".env.example",
     ".gitattributes",
+    "Dockerfile",
+    ".dockerignore",
+    "docker-compose.yml",
     "pyproject.toml",
     "README.md",
     "README_CN.md",
@@ -95,6 +98,8 @@ REQUIRED_SANDBOX_FILES: Tuple[str, ...] = (
     "sandbox/Dockerfile",
     "sandbox/docker-compose.yml",
     "sandbox/CosmosMCP_WindowsSandbox.wsb",
+    "docker/entrypoint.sh",
+    "docker/Caddyfile",
 )
 REQUIRED_ASSET_FILES: Tuple[str, ...] = (
     "assets/readme/cases-trio-banner-dark.png",

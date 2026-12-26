@@ -2,6 +2,33 @@
 
 本项目遵循语义化版本号（Semantic Versioning）规范。
 
+## [1.3.0] - 2026-12-26
+
+围绕高频工程开发、运维体检、浏览器自动化、外部 stdio MCP 聚合与容器化部署完成全阶段升级（核心工具由 16 项扩展至 18 项，并新增第 3 个可选扩展包 `mcp_hub`）。
+
+### 新增与升级功能（Added & Changed）
+- **Phase 1（PR #1）：批量 I/O、改后校验回滚与批量执行**：
+  - `read_file(items=...)` 支持单次批量读取 1–20 个文件/区间（独立容错 + max-min 公平截断）；
+  - `write_file(files=..., atomic=True)` 两阶段原子落盘与失败自动全量回滚；
+  - `edit_file(verify_command=..., rollback_on_fail=True)` 改后自动跑校验命令且失败自动回滚；
+  - `run_command(commands=..., mode="parallel"|"sequential")` 支持并行/串行批量执行与 `fail_fast`；
+  - `bg_command` 新增 `job_ids` 多任务 `all`/`any` 联合等待。
+- **Phase 2.1（PR #2）：交互式后台终端与 `stdin` 注入**：
+  - `bg_command` 新增持久化交互会话（`interactive=True`、`action="send_input"`、`cursor` 增量输出、`wait_for_pattern` / `idle_ms`、可选 POSIX PTY）。
+- **Phase 2.2（PR #3）：结构化 Git 核心工具 `git_ops`（第 17 项核心工具）**：
+  - `L1`/`L2` 与 `/mcp/readonly` 仅暴露 `status`/`diff`/`diff_stat`/`log`，`L3`/`L4` 暴露 `add`/`commit`/`push`/`pull`/`stash`/`checkout`/`branch`；内置受保护主干防强推/硬重置、防远程 URL/refspec 注入与 `.env` 防误暂存护栏。
+- **Phase 2.3（PR #4）：声明式多步流水线 `run_pipeline`（第 18 项核心工具）**：
+  - 单次远程往返串联多步内部工具调用及 `{{steps.<id>.json.<path>}}` 变量引用，零 `eval`/`exec`，每步经 `KernelDispatcher` 执行完整权限、只读与会话隔离校验。
+- **Phase 3.1（PR #5）：免 Shell 只读系统体检 `get_status(inspect=...)`**：
+  - 原位扩展 `get_status`，支持 `ports`、`processes`（严格不含 `cmdline`/`environ`）、`toolchains`（20 项并行探测，严格遍历 `PATH` 绝对目录防 Windows CWD 劫持）、`hardware` 与 `all` 组合。
+- **Phase 3.2（PR #6）：受管浏览器扩展包增强 `browser_use`**：
+  - Playwright + 纯 Python Headless CDP 双引擎新增 `upload_file`（含真实路径/符号链接/`state_root`/`.env`/密钥文件拦截）、`press_key`、防死锁 `dialog`（预挂单与历史记录）、`console_logs`、`network_requests`（不记录 Cookie/Authorization）与仅限本机回环的非破坏性调试端口附着 `attach_cdp`。
+- **Phase 3.3（PR #7）：外部本地 stdio MCP 聚合扩展包 `mcp_hub`**：
+  - 默认关闭的可选热启扩展包（`--enable-pack mcp_hub`），读取受 `L4` 防篡改保护的 `<state_root>/config/mcp_servers.json`（兼容通用 `mcpServers` 格式与 `${ENV_VAR}` 子进程展开），提供 `list_servers`、`search`、`call`、`reconnect`、`disconnect`；内置按 Server 并发建连锁、`stderr`/`last_error` 敏感 `env` 脱敏与大 schema 压缩。
+- **中文主 README（PR #8）与 Docker Compose 容器化部署**：
+  - `README.md` 切换为简体中文（同步 `README_CN.md`），完整记录 Phase 1–3 更新；
+  - 新增根目录 `Dockerfile`、`.dockerignore`、`docker-compose.yml`、`docker/entrypoint.sh`、`docker/Caddyfile` 与 `.env.example`（含 `caddy` / `cloudflared` 可选 profile），并为 `launcher/daemon.py` 新增可选 `--host` 参数（默认 `127.0.0.1`）。
+
 ## [1.2.2] - 2026-12-01
 
 围绕可配置会话持久 ID（含 `required_fast` 首调零等待直通发号）与会话级目录锁定引擎（`write_fence` / `full_jail` / `new_session_permission="readonly"`）、`think + blackboard` 慢思考工作台与六维跨会话协同策略、`workers.dev` 应用层双向心跳与防风暴重连自愈、原生多模态处理与双宿主线协议适配、`project_rules_mode` 三态项目规范与无状态 `ctx_rev` 跨窗口去重、连接配对单一真源与 `/consent` 双端防死胡同以及中英双语文档体系（`README.md` / `README_CN.md` / `COMPATIBILITY.md` / 英文专题教程）完成升级收口。
