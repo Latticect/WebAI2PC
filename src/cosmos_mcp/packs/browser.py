@@ -165,6 +165,12 @@ BROWSER_USE_ACTIONS: Tuple[str, ...] = (
     "fill",
     "select",
     "scroll",
+    "upload_file",
+    "press_key",
+    "dialog",
+    "console_logs",
+    "network_requests",
+    "attach_cdp",
     "list_tabs",
     "switch_tab",
     "open_login_window",
@@ -358,6 +364,297 @@ _SNAPSHOT_INJECT_JS = (
 }
 """
 )
+
+_RESOLVE_FILE_INPUT_DOM_JS = """
+(args) => {
+  let all = [];
+  try {
+    all = Array.from(document.querySelectorAll(args.sel));
+  } catch (err) {
+    return { ok: false, error: 'Invalid CSS selector: ' + String(err && err.message || err) };
+  }
+  const fileInputs = all.filter((el) => (el.tagName || '').toLowerCase() === 'input' && ((el.getAttribute('type') || '').toLowerCase() === 'file'));
+  if (!fileInputs.length) {
+    return {
+      ok: false,
+      matched_count: all.length,
+      error: all.length
+        ? 'Matched element(s) are not <input type="file">.'
+        : 'No <input type="file"> matched selector.',
+    };
+  }
+  const target = fileInputs[0];
+  if (args.fileCount > 1 && !target.multiple) {
+    return {
+      ok: false,
+      matched_count: fileInputs.length,
+      multiple: false,
+      error: 'Matched <input type="file"> does not have the `multiple` attribute.',
+    };
+  }
+  for (const prev of Array.from(document.querySelectorAll('[data-lpc-upload-tok]'))) {
+    prev.removeAttribute('data-lpc-upload-tok');
+  }
+  target.setAttribute('data-lpc-upload-tok', args.uploadTok);
+  return {
+    ok: true,
+    matched_count: fileInputs.length,
+    multiple: Boolean(target.multiple),
+    name: target.getAttribute('name') || '',
+    id: target.id || '',
+  };
+}
+"""
+
+_FOCUS_VISIBLE_DOM_JS = (
+    "(args) => {\n"
+    + _DOM_VISIBILITY_HELPERS_JS
+    + """
+  let all = [];
+  try {
+    all = Array.from(document.querySelectorAll(args.sel));
+  } catch (err) {
+    return { ok: false, error: 'Invalid CSS selector: ' + String(err && err.message || err) };
+  }
+  const vis = all.filter((el) => isElementInteractive(el));
+  if (!vis.length) {
+    return { ok: false, matched_count: all.length, error: 'No visible interactive element matched selector to focus.' };
+  }
+  const target = vis[0];
+  try { target.focus(); } catch (_e) {}
+  return { ok: true, tag: (target.tagName || '').toLowerCase(), id: target.id || '' };
+}
+"""
+)
+
+_CDP_NAMED_KEYS: Dict[str, Tuple[str, str, int, str]] = {
+    "enter": ("Enter", "Enter", 13, "\r"),
+    "return": ("Enter", "Enter", 13, "\r"),
+    "tab": ("Tab", "Tab", 9, ""),
+    "escape": ("Escape", "Escape", 27, ""),
+    "esc": ("Escape", "Escape", 27, ""),
+    "backspace": ("Backspace", "Backspace", 8, ""),
+    "delete": ("Delete", "Delete", 46, ""),
+    "del": ("Delete", "Delete", 46, ""),
+    "space": (" ", "Space", 32, " "),
+    " ": (" ", "Space", 32, " "),
+    "arrowup": ("ArrowUp", "ArrowUp", 38, ""),
+    "arrowdown": ("ArrowDown", "ArrowDown", 40, ""),
+    "arrowleft": ("ArrowLeft", "ArrowLeft", 37, ""),
+    "arrowright": ("ArrowRight", "ArrowRight", 39, ""),
+    "home": ("Home", "Home", 36, ""),
+    "end": ("End", "End", 35, ""),
+    "pageup": ("PageUp", "PageUp", 33, ""),
+    "pagedown": ("PageDown", "PageDown", 34, ""),
+}
+
+_CDP_MODIFIER_BITS: Dict[str, int] = {
+    "alt": 1,
+    "option": 1,
+    "control": 2,
+    "ctrl": 2,
+    "meta": 4,
+    "command": 4,
+    "cmd": 4,
+    "shift": 8,
+}
+
+
+def _parse_cdp_key_chord(raw_key: str) -> Dict[str, Any]:
+    """Parse Playwright-style key or chord (e.g. 'Enter', 'Control+a', 'Control++', 'Shift+Tab') into CDP key event params."""
+    clean = str(raw_key or "").strip()
+    if not clean:
+        raise ValueError("Key string must not be empty.")
+    if clean == "+":
+        parts = ["+"]
+    elif clean.endswith("++") and len(clean) > 2:
+        parts = [p.strip() for p in clean[:-2].split("+") if p.strip()] + ["+"]
+    else:
+        parts = [p.strip() for p in clean.split("+") if p.strip()]
+    if not parts:
+        raise ValueError("Key string must not be empty.")
+    modifiers = 0
+    for mod in parts[:-1]:
+        bit = _CDP_MODIFIER_BITS.get(mod.lower())
+        if bit is None:
+            raise ValueError(f"Unsupported modifier `{mod}` in key chord `{raw_key}`.")
+        modifiers |= bit
+    main = parts[-1]
+    low = main.lower()
+    if low in _CDP_NAMED_KEYS:
+        key_val, code_val, vk, txt = _CDP_NAMED_KEYS[low]
+        if modifiers & (1 | 2 | 4):
+            txt = ""
+        return {
+            "key": key_val,
+            "code": code_val,
+            "windowsVirtualKeyCode": vk,
+            "nativeVirtualKeyCode": vk,
+            "modifiers": modifiers,
+            "text": txt,
+        }
+    if re.fullmatch(r"f([1-9]|1[0-2])", low):
+        num = int(low[1:])
+        vk = 111 + num
+        return {
+            "key": f"F{num}",
+            "code": f"F{num}",
+            "windowsVirtualKeyCode": vk,
+            "nativeVirtualKeyCode": vk,
+            "modifiers": modifiers,
+            "text": "",
+        }
+    if len(main) == 1:
+        ch = main
+        if ch.isalpha():
+            code_val = f"Key{ch.upper()}"
+            vk = ord(ch.upper())
+        elif ch.isdigit():
+            code_val = f"Digit{ch}"
+            vk = ord(ch)
+        else:
+            code_val = ""
+            vk = ord(ch.upper()) if ch.isascii() else 0
+        txt = "" if (modifiers & (1 | 2 | 4)) else ch
+        return {
+            "key": ch,
+            "code": code_val,
+            "windowsVirtualKeyCode": vk,
+            "nativeVirtualKeyCode": vk,
+            "modifiers": modifiers,
+            "text": txt,
+        }
+    return {
+        "key": main,
+        "code": main,
+        "windowsVirtualKeyCode": 0,
+        "nativeVirtualKeyCode": 0,
+        "modifiers": modifiers,
+        "text": "",
+    }
+
+
+def _normalize_pw_key(raw_key: str) -> str:
+    """Normalize shorthand key/modifier aliases for Playwright `page.keyboard.press`."""
+    clean = str(raw_key or "").strip()
+    if not clean or clean == "+":
+        return clean
+    mod_map = {
+        "ctrl": "Control",
+        "control": "Control",
+        "cmd": "Meta",
+        "command": "Meta",
+        "meta": "Meta",
+        "option": "Alt",
+        "alt": "Alt",
+        "shift": "Shift",
+    }
+    key_map = {
+        "esc": "Escape",
+        "del": "Delete",
+        "return": "Enter",
+        "space": "Space",
+    }
+    if clean.endswith("++") and len(clean) > 2:
+        mods_raw = [p.strip() for p in clean[:-2].split("+") if p.strip()]
+        main_raw = "+"
+    else:
+        toks = [p.strip() for p in clean.split("+") if p.strip()]
+        mods_raw = toks[:-1]
+        main_raw = toks[-1] if toks else clean
+    norm_mods = [mod_map.get(m.lower(), m) for m in mods_raw]
+    norm_main = key_map.get(main_raw.lower(), main_raw)
+    return "+".join([*norm_mods, norm_main]) if norm_mods else norm_main
+
+
+def _parse_and_validate_attach_cdp_target(
+    cdp_port: int,
+    url: str,
+    *,
+    mcp_port: int,
+    blocked_local_ports: Sequence[int],
+    allow_loopback_dev: bool,
+) -> Tuple[Optional[int], Optional[str]]:
+    """Validate loopback-only CDP attach target and block Cosmos control plane ports."""
+    if not allow_loopback_dev:
+        return (
+            None,
+            f"[LOCALPC SSRF GUARD] ({ERR_SSRF_BLOCKED}): Local CDP attach is disabled when `allow_loopback_dev` is off in `browser_use`.",
+        )
+
+    eff_port = 0
+    raw_url = str(url or "").strip()
+    if cdp_port is not None and not isinstance(cdp_port, bool):
+        try:
+            eff_port = int(cdp_port or 0)
+        except (TypeError, ValueError):
+            eff_port = 0
+    if raw_url:
+        try:
+            parsed = urlsplit(raw_url)
+        except Exception as exc:
+            return None, f"Invalid CDP URL `{raw_url}`: {exc}"
+        if parsed.scheme.lower() not in ("http", "https", "ws", "wss"):
+            return (
+                None,
+                f"[LOCALPC SSRF GUARD] ({ERR_SSRF_BLOCKED}): Unsupported CDP scheme `{parsed.scheme}:` (only loopback http/ws allowed).",
+            )
+        host = (parsed.hostname or "").strip().lower().strip("[]")
+        if host not in ("127.0.0.1", "localhost", "::1"):
+            return (
+                None,
+                f"[LOCALPC SSRF GUARD] ({ERR_SSRF_BLOCKED}): `attach_cdp` strictly allows loopback hosts only (got `{host or 'empty'}`).",
+            )
+        if parsed.port is not None:
+            eff_port = int(parsed.port)
+
+    if eff_port <= 0 or eff_port > 65535:
+        return None, "Valid loopback `cdp_port` (1..65535) or loopback `url` (e.g. `http://127.0.0.1:9222`) is required for `action='attach_cdp'`."
+
+    protected: Set[int] = set(PROTECTED_LOCAL_CONTROL_PORTS)
+    if int(mcp_port or 0) > 0:
+        protected.add(int(mcp_port))
+    for bp in blocked_local_ports or ():
+        try:
+            if int(bp or 0) > 0:
+                protected.add(int(bp))
+        except (TypeError, ValueError):
+            continue
+    if eff_port in protected:
+        return (
+            None,
+            f"[LOCALPC SSRF GUARD] ({ERR_SSRF_BLOCKED}): Refusing to attach CDP to protected local control plane port {eff_port}.",
+        )
+    return eff_port, None
+
+
+def _format_cdp_console_args(args: Sequence[Any]) -> str:
+    parts: List[str] = []
+    for arg in args or ():
+        if not isinstance(arg, dict):
+            parts.append(str(arg))
+            continue
+        if "value" in arg:
+            val = arg["value"]
+            parts.append(val if isinstance(val, str) else json.dumps(val, ensure_ascii=False, default=str))
+        elif arg.get("unserializableValue") is not None:
+            parts.append(str(arg["unserializableValue"]))
+        elif arg.get("description") is not None:
+            parts.append(str(arg["description"]))
+        else:
+            parts.append(str(arg.get("type") or ""))
+    return " ".join(parts)[:1000]
+
+
+def _redact_optional(guard: Optional[Any], text: str) -> str:
+    if not text or guard is None:
+        return text
+    fn = getattr(guard, "redact_sensitive_output", None)
+    if callable(fn):
+        with contextlib.suppress(Exception):
+            return str(fn(text))
+    return text
+
 
 _RESOLVE_AND_CLICK_DOM_JS = (
     "(args) => {\n"
@@ -1428,6 +1725,14 @@ class _HeadlessCdpPage:
         self.recent_downloads: List[Dict[str, Any]] = []
         self._downloads_by_guid: Dict[str, Dict[str, Any]] = {}
         self.blocked_subresource_urls: List[Dict[str, str]] = []
+        self._owns_process: bool = True
+        self.browser_version: str = ""
+        self.console_logs: List[Dict[str, Any]] = []
+        self.network_requests: List[Dict[str, Any]] = []
+        self._network_by_id: Dict[str, Dict[str, Any]] = {}
+        self.dialog_history: List[Dict[str, Any]] = []
+        self.dialog_policy: str = "auto_dismiss"
+        self._next_dialog_rule: Optional[Dict[str, Any]] = None
 
         dt_file = self.profile_dir / "DevToolsActivePort"
         if dt_file.exists() or dt_file.is_symlink():
@@ -1604,6 +1909,90 @@ class _HeadlessCdpPage:
         if self._download_dir is not None:
             self.configure_download_dir(self._download_dir)
 
+    @classmethod
+    def from_existing_cdp(
+        cls,
+        cdp_port: int,
+        *,
+        url_validator: Optional[Callable[[str], Tuple[Optional[str], Optional[str]]]] = None,
+        download_dir: Optional[Path] = None,
+    ) -> "_HeadlessCdpPage":
+        """Attach non-destructively to an existing local loopback Chromium CDP debugging port."""
+        eff_port = int(cdp_port)
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        browser_version = ""
+        with contextlib.suppress(Exception):
+            with opener.open(f"http://127.0.0.1:{eff_port}/json/version", timeout=2.5) as v_resp:
+                v_doc = json.loads(v_resp.read().decode("utf-8", errors="replace"))
+                browser_version = str(v_doc.get("Browser") or "")
+
+        ws_page_url = ""
+        init_target_id = ""
+        with opener.open(f"http://127.0.0.1:{eff_port}/json/list", timeout=2.5) as l_resp:
+            targets = json.loads(l_resp.read().decode("utf-8", errors="replace"))
+            if isinstance(targets, list):
+                for t in targets:
+                    if isinstance(t, dict) and t.get("type") == "page" and t.get("webSocketDebuggerUrl"):
+                        ws_page_url = str(t["webSocketDebuggerUrl"])
+                        init_target_id = str(t.get("id") or "")
+                        break
+
+        if not ws_page_url:
+            for method_name in ("PUT", "GET"):
+                try:
+                    req_new = urllib.request.Request(f"http://127.0.0.1:{eff_port}/json/new?about:blank", method=method_name)
+                    with opener.open(req_new, timeout=2.5) as n_resp:
+                        t_new = json.loads(n_resp.read().decode("utf-8", errors="replace"))
+                        if isinstance(t_new, dict) and t_new.get("webSocketDebuggerUrl"):
+                            ws_page_url = str(t_new["webSocketDebuggerUrl"])
+                            init_target_id = str(t_new.get("id") or "")
+                            break
+                except Exception:
+                    continue
+
+        if not ws_page_url:
+            raise RuntimeError(f"No attachable page target exposed on 127.0.0.1:{eff_port}")
+
+        ws_parsed = urlsplit(ws_page_url)
+        ws_host = (ws_parsed.hostname or "").strip().lower().strip("[]")
+        if ws_parsed.scheme.lower() not in ("ws", "wss") or ws_host not in ("127.0.0.1", "localhost", "::1"):
+            raise RuntimeError(
+                f"Refusing to attach to non-loopback CDP WebSocket target: {ws_page_url!r}"
+            )
+
+        inst = cls.__new__(cls)
+        inst._owns_process = False
+        inst.profile_dir = Path(".")
+        inst._url_validator = url_validator
+        inst._proxy_settings = {}
+        inst._download_dir = download_dir.resolve() if download_dir else None
+        inst.recent_downloads = []
+        inst._downloads_by_guid = {}
+        inst.blocked_subresource_urls = []
+        inst.cdp_port = eff_port
+        inst.browser_version = browser_version
+        inst.console_logs = []
+        inst.network_requests = []
+        inst._network_by_id = {}
+        inst.dialog_history = []
+        inst.dialog_policy = "auto_dismiss"
+        inst._next_dialog_rule = None
+        inst._ws = None
+        inst.target_id = ""
+        inst._event_buffer = []
+        inst._rpc_seq = 1
+        inst._closed = False
+        inst._last_blocked_patterns = ()
+        inst._last_blocked_args = None
+        inst._stderr_path = None
+        inst._stderr_fp = None
+        inst._proc = None
+        inst._proc_create_token = None
+        inst._job_handle = None
+        inst._last_ssrf_block_error = None
+        inst._attach_page_ws(ws_page_url, init_target_id)
+        return inst
+
     def _attach_page_ws(self, ws_url: str, target_id: str) -> None:
         if self._ws is not None:
             with contextlib.suppress(Exception):
@@ -1619,11 +2008,12 @@ class _HeadlessCdpPage:
             self._cdp_call("Page.setLifecycleEventsEnabled", {"enabled": True})
         with contextlib.suppress(Exception):
             self._cdp_call("Network.enable")
-        with contextlib.suppress(Exception):
-            self._cdp_call(
-                "Emulation.setDeviceMetricsOverride",
-                {"width": 1280, "height": 800, "deviceScaleFactor": 1, "mobile": False},
-            )
+        if getattr(self, "_owns_process", True):
+            with contextlib.suppress(Exception):
+                self._cdp_call(
+                    "Emulation.setDeviceMetricsOverride",
+                    {"width": 1280, "height": 800, "deviceScaleFactor": 1, "mobile": False},
+                )
         self._sync_fetch_interception()
         if self._last_blocked_args is not None:
             mp, mpub, blp, is_r, allow_lb = self._last_blocked_args[:5]
@@ -1636,12 +2026,12 @@ class _HeadlessCdpPage:
                 allow_loopback_dev=allow_lb,
                 state_root=sr_saved or None,
             )
-        if self._download_dir is not None:
+        if getattr(self, "_owns_process", True) and self._download_dir is not None:
             self.configure_download_dir(self._download_dir)
 
     @property
     def pid(self) -> int:
-        return int(self._proc.pid)
+        return int(self._proc.pid) if self._proc is not None else 0
 
     def configure_download_dir(self, download_dir: Path) -> None:
         resolved = download_dir.resolve()
@@ -1787,6 +2177,131 @@ class _HeadlessCdpPage:
                     }
                 )
 
+    def _handle_dialog_opening_inline(self, params: Dict[str, Any]) -> None:
+        dlg_type = str(params.get("type") or "alert")
+        dlg_msg = str(params.get("message") or "")[:500]
+        def_prompt = str(params.get("defaultPrompt") or "")
+        rule = self._next_dialog_rule
+        self._next_dialog_rule = None
+        if rule is not None:
+            accept = bool(rule.get("accept", True))
+            p_text = str(rule.get("prompt_text") or "")
+        else:
+            accept = self.dialog_policy == "auto_accept"
+            p_text = ""
+        if self._ws is not None:
+            cid = self._rpc_seq
+            self._rpc_seq += 1
+            hdl_params: Dict[str, Any] = {"accept": accept}
+            if accept and dlg_type == "prompt":
+                hdl_params["promptText"] = p_text
+            with contextlib.suppress(Exception):
+                self._ws.send_json(
+                    {
+                        "id": cid,
+                        "method": "Page.handleJavaScriptDialog",
+                        "params": hdl_params,
+                    }
+                )
+        self.dialog_history.append(
+            {
+                "ts": round(time.time(), 3),
+                "type": dlg_type,
+                "message": dlg_msg,
+                "default_prompt": def_prompt,
+                "handled": True,
+                "action": "accept" if accept else "dismiss",
+                "prompt_text": p_text if (accept and dlg_type == "prompt") else "",
+            }
+        )
+        if len(self.dialog_history) > 32:
+            del self.dialog_history[: len(self.dialog_history) - 32]
+
+    def _record_console_event(self, ev_m: str, ev_p: Dict[str, Any]) -> None:
+        if ev_m == "Runtime.consoleAPICalled":
+            level = str(ev_p.get("type") or "log").lower()
+            text = _format_cdp_console_args(ev_p.get("args") or ())
+            frames = ((ev_p.get("stackTrace") or {}).get("callFrames")) or []
+            top = frames[0] if frames and isinstance(frames[0], dict) else {}
+            entry: Dict[str, Any] = {
+                "ts": round(time.time(), 3),
+                "level": level,
+                "text": text,
+                "url": str(top.get("url") or ""),
+                "line": int(top.get("lineNumber") or 0),
+                "column": int(top.get("columnNumber") or 0),
+            }
+        else:
+            det = ev_p.get("exceptionDetails") or {}
+            exc_obj = det.get("exception") or {}
+            text = str(exc_obj.get("description") or det.get("text") or "Uncaught exception")[:1000]
+            entry = {
+                "ts": round(time.time(), 3),
+                "level": "pageerror",
+                "text": text,
+                "url": str(det.get("url") or ""),
+                "line": int(det.get("lineNumber") or 0),
+                "column": int(det.get("columnNumber") or 0),
+            }
+        self.console_logs.append(entry)
+        if len(self.console_logs) > 200:
+            del self.console_logs[: len(self.console_logs) - 200]
+
+    def _record_network_event(self, ev_m: str, ev_p: Dict[str, Any]) -> None:
+        req_id = str(ev_p.get("requestId") or "")
+        if not req_id:
+            return
+        if ev_m == "Network.requestWillBeSent":
+            req_obj = ev_p.get("request") or {}
+            rec: Dict[str, Any] = {
+                "ts": round(time.time(), 3),
+                "method": str(req_obj.get("method") or "GET"),
+                "url": str(req_obj.get("url") or ""),
+                "resource_type": str(ev_p.get("type") or ""),
+                "status": None,
+                "ok": None,
+                "mime_type": "",
+                "failure_text": "",
+            }
+            self.network_requests.append(rec)
+            self._network_by_id[req_id] = rec
+            if len(self.network_requests) > 200:
+                drop_n = len(self.network_requests) - 200
+                del self.network_requests[:drop_n]
+                alive_ids = {id(x) for x in self.network_requests}
+                self._network_by_id = {k: v for k, v in self._network_by_id.items() if id(v) in alive_ids}
+        elif ev_m == "Network.responseReceived":
+            resp_obj = ev_p.get("response") or {}
+            rec_r = self._network_by_id.get(req_id)
+            if rec_r is not None:
+                st = int(resp_obj.get("status") or 0)
+                rec_r["status"] = st
+                rec_r["ok"] = 200 <= st < 400
+                rec_r["mime_type"] = str(resp_obj.get("mimeType") or "")
+        elif ev_m == "Network.loadingFailed":
+            rec_f = self._network_by_id.get(req_id)
+            if rec_f is not None:
+                rec_f["ok"] = False
+                rec_f["failure_text"] = str(ev_p.get("errorText") or "failed")[:240]
+
+    def _handle_cdp_event_inline(self, ev_m: str, ev_p: Dict[str, Any]) -> bool:
+        """Process inline CDP events; returns True when event should NOT enter `_event_buffer`."""
+        if ev_m == "Fetch.requestPaused":
+            self._handle_fetch_paused_inline(ev_p)
+            return True
+        if ev_m == "Page.javascriptDialogOpening":
+            self._handle_dialog_opening_inline(ev_p)
+            return True
+        if ev_m in ("Runtime.consoleAPICalled", "Runtime.exceptionThrown"):
+            self._record_console_event(ev_m, ev_p)
+            return False
+        if ev_m in ("Network.requestWillBeSent", "Network.responseReceived", "Network.loadingFailed"):
+            self._record_network_event(ev_m, ev_p)
+            return False
+        if ev_m in ("Browser.downloadWillBegin", "Browser.downloadProgress", "Page.downloadWillBegin", "Page.downloadProgress"):
+            self._record_download_event(ev_m, ev_p)
+        return False
+
     def _cdp_call(
         self,
         method: str,
@@ -1819,11 +2334,8 @@ class _HeadlessCdpPage:
             if "method" in doc:
                 ev_m = str(doc.get("method") or "")
                 ev_p = doc.get("params") or {}
-                if ev_m == "Fetch.requestPaused":
-                    self._handle_fetch_paused_inline(ev_p)
+                if self._handle_cdp_event_inline(ev_m, ev_p):
                     continue
-                if ev_m in ("Browser.downloadWillBegin", "Browser.downloadProgress", "Page.downloadWillBegin", "Page.downloadProgress"):
-                    self._record_download_event(ev_m, ev_p)
                 if record_events:
                     self._event_buffer.append(doc)
                     if len(self._event_buffer) > 512:
@@ -1849,11 +2361,8 @@ class _HeadlessCdpPage:
             if "method" in doc:
                 ev_m = str(doc.get("method") or "")
                 ev_p = doc.get("params") or {}
-                if ev_m == "Fetch.requestPaused":
-                    self._handle_fetch_paused_inline(ev_p)
+                if self._handle_cdp_event_inline(ev_m, ev_p):
                     continue
-                if ev_m in ("Browser.downloadWillBegin", "Browser.downloadProgress", "Page.downloadWillBegin", "Page.downloadProgress"):
-                    self._record_download_event(ev_m, ev_p)
                 drained.append(doc)
         return drained
 
@@ -2238,6 +2747,72 @@ class _HeadlessCdpPage:
     def locator(self, selector: str) -> _CdpLocatorStub:
         return _CdpLocatorStub(self, selector)
 
+    def upload_file_cdp(self, selector: str, file_paths: List[str]) -> Dict[str, Any]:
+        tok = f"up_{secrets.token_hex(5)}"
+        meta = self.evaluate(
+            _RESOLVE_FILE_INPUT_DOM_JS,
+            {"sel": selector, "fileCount": len(file_paths), "uploadTok": tok},
+        )
+        meta_d = meta if isinstance(meta, dict) else {"ok": False, "error": "Unexpected file input resolution result."}
+        if not meta_d.get("ok"):
+            return meta_d
+        try:
+            self._cdp_call("DOM.enable", timeout=5.0)
+            ev = self._cdp_call(
+                "Runtime.evaluate",
+                {
+                    "expression": f"document.querySelector('[data-lpc-upload-tok=\"{tok}\"]')",
+                    "returnByValue": False,
+                },
+                timeout=5.0,
+            )
+            obj_id = str(((ev.get("result") or {}).get("objectId")) or "")
+            if not obj_id:
+                return {"ok": False, "error": "Failed to resolve file input objectId via CDP."}
+            desc = self._cdp_call("DOM.describeNode", {"objectId": obj_id}, timeout=5.0)
+            backend_node_id = int(((desc.get("node") or {}).get("backendNodeId")) or 0)
+            if backend_node_id <= 0:
+                return {"ok": False, "error": "Failed to resolve file input backendNodeId via CDP."}
+            self._cdp_call(
+                "DOM.setFileInputFiles",
+                {"files": list(file_paths), "backendNodeId": backend_node_id},
+                timeout=10.0,
+            )
+        finally:
+            with contextlib.suppress(Exception):
+                self.evaluate(
+                    "(t) => { const el = document.querySelector('[data-lpc-upload-tok=\"' + t + '\"]'); if (el) el.removeAttribute('data-lpc-upload-tok'); }",
+                    tok,
+                )
+        self._pump_cdp_events(wait_sec=0.06)
+        return {"ok": True, "matched_count": meta_d.get("matched_count", 1), "multiple": meta_d.get("multiple", False)}
+
+    def press_key_cdp(self, raw_key: str) -> Dict[str, Any]:
+        spec = _parse_cdp_key_chord(raw_key)
+        down_params: Dict[str, Any] = {
+            "type": "keyDown" if spec["text"] else "rawKeyDown",
+            "key": spec["key"],
+            "code": spec["code"],
+            "windowsVirtualKeyCode": spec["windowsVirtualKeyCode"],
+            "nativeVirtualKeyCode": spec["nativeVirtualKeyCode"],
+            "modifiers": spec["modifiers"],
+        }
+        if spec["text"]:
+            down_params["text"] = spec["text"]
+            down_params["unmodifiedText"] = spec["text"]
+        up_params: Dict[str, Any] = {
+            "type": "keyUp",
+            "key": spec["key"],
+            "code": spec["code"],
+            "windowsVirtualKeyCode": spec["windowsVirtualKeyCode"],
+            "nativeVirtualKeyCode": spec["nativeVirtualKeyCode"],
+            "modifiers": spec["modifiers"],
+        }
+        self._cdp_call("Input.dispatchKeyEvent", down_params, timeout=5.0)
+        self._cdp_call("Input.dispatchKeyEvent", up_params, timeout=5.0)
+        self._pump_cdp_events(wait_sec=0.06)
+        return {"ok": True, "key": spec["key"], "modifiers": spec["modifiers"]}
+
     def screenshot(self, full_page: bool = False, type: str = "png", timeout: int = 15000) -> bytes:
         _ = type
         params: Dict[str, Any] = {"format": "png"}
@@ -2248,18 +2823,25 @@ class _HeadlessCdpPage:
 
     def close(self) -> None:
         self._closed = True
+        if not getattr(self, "_owns_process", True):
+            if self._ws is not None:
+                with contextlib.suppress(Exception):
+                    self._ws.close()
+                self._ws = None
+            return
         if self._ws is not None:
             with contextlib.suppress(Exception):
                 self._cdp_call("Browser.close", timeout=2.5, record_events=False)
             self._ws.close()
             self._ws = None
-        terminate_verified_pid_tree(
-            self._proc.pid,
-            self._proc_create_token,
-            job_handle=self._job_handle,
-        )
-        with contextlib.suppress(Exception):
-            self._proc.wait(timeout=2.0)
+        if self._proc is not None:
+            terminate_verified_pid_tree(
+                self._proc.pid,
+                self._proc_create_token,
+                job_handle=self._job_handle,
+            )
+            with contextlib.suppress(Exception):
+                self._proc.wait(timeout=2.0)
         if self._stderr_fp is not None:
             with contextlib.suppress(Exception):
                 self._stderr_fp.close()
@@ -2273,9 +2855,18 @@ class _HeadlessCdpPage:
 class _IsolatedBrowserWorker:
     """Single-thread Playwright / CDP persistent-context worker scoped to `<state_root>/browser_profile`."""
 
-    def __init__(self, profile_dir: Path, *, backend_mode: str = "auto", explicit_proxy: Optional[str] = None) -> None:
+    def __init__(
+        self,
+        profile_dir: Path,
+        *,
+        backend_mode: str = "auto",
+        explicit_proxy: Optional[str] = None,
+        attached_cdp_port: int = 0,
+    ) -> None:
         self.profile_dir = profile_dir.resolve()
-        _mark_managed_profile_dir(self.profile_dir)
+        self.attached_cdp_port: int = int(attached_cdp_port or 0)
+        if self.attached_cdp_port <= 0:
+            _mark_managed_profile_dir(self.profile_dir)
         self.backend_mode = (backend_mode or "auto").strip().lower()
         self.explicit_proxy = explicit_proxy
         self._q: "queue.Queue[Optional[Tuple[Callable[[Any], Any], threading.Event, List[Any], List[BaseException]]]]" = queue.Queue()
@@ -2288,10 +2879,16 @@ class _IsolatedBrowserWorker:
             "download_dir": "",
         }
         self._task_ssrf_ctx: Dict[str, Any] = dict(self.active_ssrf_ctx)
-        self.last_cdp_port: int = 0
+        self.last_cdp_port: int = self.attached_cdp_port
         self.last_browser_pid: int = 0
         self.active_backend: str = ""
         self.pw_downloads: List[Dict[str, Any]] = []
+        self.pw_console_logs: List[Dict[str, Any]] = []
+        self.pw_network_requests: List[Dict[str, Any]] = []
+        self._pw_network_by_obj: Dict[int, Dict[str, Any]] = {}
+        self.pw_dialog_history: List[Dict[str, Any]] = []
+        self.pw_dialog_policy: str = "auto_dismiss"
+        self.pw_next_dialog_rule: Optional[Dict[str, Any]] = None
         self.blocked_subresource_urls: List[Dict[str, str]] = []
         self._route_installed = False
         self._alive = True
@@ -2348,8 +2945,121 @@ class _IsolatedBrowserWorker:
                 }
                 self.pw_downloads.append(rec)
 
+            def _on_pw_dialog(dlg: Any) -> None:
+                dlg_type = str(getattr(dlg, "type", "alert") or "alert")
+                dlg_msg = str(getattr(dlg, "message", "") or "")[:500]
+                def_prompt = str(getattr(dlg, "default_value", "") or "")
+                rule = self.pw_next_dialog_rule
+                self.pw_next_dialog_rule = None
+                if rule is not None:
+                    accept = bool(rule.get("accept", True))
+                    p_text = str(rule.get("prompt_text") or "")
+                else:
+                    accept = self.pw_dialog_policy == "auto_accept"
+                    p_text = ""
+                with contextlib.suppress(Exception):
+                    if accept:
+                        if dlg_type == "prompt":
+                            dlg.accept(p_text)
+                        else:
+                            dlg.accept()
+                    else:
+                        dlg.dismiss()
+                self.pw_dialog_history.append(
+                    {
+                        "ts": round(time.time(), 3),
+                        "type": dlg_type,
+                        "message": dlg_msg,
+                        "default_prompt": def_prompt,
+                        "handled": True,
+                        "action": "accept" if accept else "dismiss",
+                        "prompt_text": p_text if (accept and dlg_type == "prompt") else "",
+                    }
+                )
+                if len(self.pw_dialog_history) > 32:
+                    del self.pw_dialog_history[: len(self.pw_dialog_history) - 32]
+
+            def _on_pw_console(msg: Any) -> None:
+                loc = getattr(msg, "location", None) or {}
+                lvl = str(getattr(msg, "type", "log") or "log").lower()
+                txt = str(getattr(msg, "text", "") or "")[:1000]
+                self.pw_console_logs.append(
+                    {
+                        "ts": round(time.time(), 3),
+                        "level": lvl,
+                        "text": txt,
+                        "url": str(loc.get("url") or "") if isinstance(loc, dict) else "",
+                        "line": int(loc.get("lineNumber") or 0) if isinstance(loc, dict) else 0,
+                        "column": int(loc.get("columnNumber") or 0) if isinstance(loc, dict) else 0,
+                    }
+                )
+                if len(self.pw_console_logs) > 200:
+                    del self.pw_console_logs[: len(self.pw_console_logs) - 200]
+
+            def _on_pw_pageerror(err: Any) -> None:
+                self.pw_console_logs.append(
+                    {
+                        "ts": round(time.time(), 3),
+                        "level": "pageerror",
+                        "text": str(err or "Uncaught pageerror")[:1000],
+                        "url": "",
+                        "line": 0,
+                        "column": 0,
+                    }
+                )
+                if len(self.pw_console_logs) > 200:
+                    del self.pw_console_logs[: len(self.pw_console_logs) - 200]
+
+            def _on_pw_request(req: Any) -> None:
+                rec: Dict[str, Any] = {
+                    "ts": round(time.time(), 3),
+                    "method": str(getattr(req, "method", "GET") or "GET"),
+                    "url": str(getattr(req, "url", "") or ""),
+                    "resource_type": str(getattr(req, "resource_type", "") or ""),
+                    "status": None,
+                    "ok": None,
+                    "mime_type": "",
+                    "failure_text": "",
+                }
+                self.pw_network_requests.append(rec)
+                self._pw_network_by_obj[id(req)] = rec
+                if len(self.pw_network_requests) > 200:
+                    drop_n = len(self.pw_network_requests) - 200
+                    del self.pw_network_requests[:drop_n]
+                    alive_ids = {id(x) for x in self.pw_network_requests}
+                    self._pw_network_by_obj = {k: v for k, v in self._pw_network_by_obj.items() if id(v) in alive_ids}
+
+            def _on_pw_response(resp: Any) -> None:
+                req = getattr(resp, "request", None)
+                rec = self._pw_network_by_obj.get(id(req)) if req is not None else None
+                if rec is not None:
+                    st = int(getattr(resp, "status", 0) or 0)
+                    rec["status"] = st
+                    rec["ok"] = 200 <= st < 400
+                    hdrs = getattr(resp, "headers", None) or {}
+                    if isinstance(hdrs, dict):
+                        rec["mime_type"] = str(hdrs.get("content-type") or hdrs.get("Content-Type") or "").split(";", 1)[0].strip()
+
+            def _on_pw_requestfailed(req: Any) -> None:
+                rec = self._pw_network_by_obj.get(id(req))
+                if rec is not None:
+                    rec["ok"] = False
+                    rec["failure_text"] = str(getattr(req, "failure", "failed") or "failed")[:240]
+
             with contextlib.suppress(Exception):
                 pw_page.on("download", _on_download)
+            with contextlib.suppress(Exception):
+                pw_page.on("dialog", _on_pw_dialog)
+            with contextlib.suppress(Exception):
+                pw_page.on("console", _on_pw_console)
+            with contextlib.suppress(Exception):
+                pw_page.on("pageerror", _on_pw_pageerror)
+            with contextlib.suppress(Exception):
+                pw_page.on("request", _on_pw_request)
+            with contextlib.suppress(Exception):
+                pw_page.on("response", _on_pw_response)
+            with contextlib.suppress(Exception):
+                pw_page.on("requestfailed", _on_pw_requestfailed)
 
         pw_cdp_sessions: Dict[int, Tuple[Any, Tuple[str, ...]]] = {}
 
@@ -2495,6 +3205,27 @@ class _IsolatedBrowserWorker:
 
             self._route_installed = False
             last_dl_dir_str = ""
+            if self.attached_cdp_port > 0:
+                cdp_page = _HeadlessCdpPage.from_existing_cdp(
+                    self.attached_cdp_port,
+                    url_validator=scoped_validator,
+                    download_dir=dl_dir,
+                )
+                cdp_page.apply_cdp_blocked_urls(
+                    int(sc.get("mcp_port") or 0),
+                    str(sc.get("mcp_public_url") or ""),
+                    blocked_local_ports=sc.get("blocked_local_ports") or (),
+                    is_remote_session=bool(sc.get("is_remote_session", False)),
+                    allow_loopback_dev=bool(sc.get("allow_loopback_dev", True)),
+                    state_root=sc.get("state_root") or None,
+                )
+                ctx = cdp_page
+                page = cdp_page
+                self.active_backend = "cdp_attach"
+                self.last_cdp_port = cdp_page.cdp_port
+                self.last_browser_pid = 0
+                return ctx, page
+
             _mark_managed_profile_dir(self.profile_dir)
             if sys.platform != "win32":
                 cleanup_stale_profile_singleton_locks(self.profile_dir)
@@ -2615,7 +3346,7 @@ class _IsolatedBrowserWorker:
                 if pw is not None:
                     pw.stop()
             pw = None
-            if had_ctx:
+            if had_ctx and self.attached_cdp_port <= 0:
                 _release_browser_profile_locks_win32(self.profile_dir)
             return had_ctx
 
@@ -2653,7 +3384,8 @@ class _IsolatedBrowserWorker:
         if self._alive:
             self._q.put(None)
             self._thread.join(timeout=5.0)
-        _release_browser_profile_locks_win32(self.profile_dir)
+        if self.attached_cdp_port <= 0:
+            _release_browser_profile_locks_win32(self.profile_dir)
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -2894,11 +3626,11 @@ BROWSER_USE_INPUT_SCHEMA: Dict[str, Any] = {
             "type": "string",
             "enum": list(BROWSER_USE_ACTIONS),
             "default": "snapshot",
-            "description": "open|snapshot|click|fill|select|scroll|list_tabs|switch_tab|open_login_window|screenshot|evaluate|close",
+            "description": "open|snapshot|click|fill|select|scroll|upload_file|press_key|dialog|console_logs|network_requests|attach_cdp|list_tabs|switch_tab|open_login_window|screenshot|evaluate|close",
         },
-        "url": {"type": "string", "default": "", "description": "HTTP/HTTPS URL"},
+        "url": {"type": "string", "default": "", "description": "HTTP/HTTPS URL (or URL substring filter for network_requests, or loopback URL for attach_cdp)"},
         "selector": {"type": "string", "default": "", "description": "CSS selector or snapshot ref (e.g. e1)"},
-        "text": {"type": "string", "default": "", "description": "Fill/select text"},
+        "text": {"type": "string", "default": "", "description": "Fill/select text or prompt_text fallback"},
         "value": {"type": "string", "default": "", "description": "Option value"},
         "label": {"type": "string", "default": "", "description": "Option visible label"},
         "index": {"type": "integer", "default": -1, "description": "0-based option or tab index"},
@@ -2909,6 +3641,57 @@ BROWSER_USE_INPUT_SCHEMA: Dict[str, Any] = {
             "description": "Scroll direction: down|up|left|right|top|bottom",
         },
         "amount": {"type": "integer", "default": 600, "description": "Scroll pixel distance for action='scroll'"},
+        "file_paths": {
+            "type": "array",
+            "items": {"type": "string"},
+            "default": [],
+            "description": "Workspace file paths for action='upload_file' (1..20 files)",
+        },
+        "key": {
+            "type": "string",
+            "default": "",
+            "description": "Key or chord for action='press_key' (e.g. 'Enter', 'Escape', 'Tab', 'ArrowDown', 'Control+a')",
+        },
+        "dialog_action": {
+            "type": "string",
+            "default": "status",
+            "description": "Dialog action for action='dialog': status|accept|dismiss|auto_accept|auto_dismiss",
+        },
+        "prompt_text": {
+            "type": "string",
+            "default": "",
+            "description": "Prompt input text when accepting JS prompt() dialog",
+        },
+        "level": {
+            "type": "string",
+            "default": "",
+            "description": "Optional log level filter for action='console_logs' (error|warning|log|info|debug|pageerror)",
+        },
+        "resource_type": {
+            "type": "string",
+            "default": "",
+            "description": "Optional resource type filter for action='network_requests' (xhr|fetch|document|script|image|...)",
+        },
+        "status_min": {
+            "type": "integer",
+            "default": 0,
+            "description": "Optional minimum HTTP status filter for action='network_requests' (e.g. 400 for errors)",
+        },
+        "limit": {
+            "type": "integer",
+            "default": 50,
+            "description": "Max items returned for console_logs or network_requests (1..200)",
+        },
+        "clear": {
+            "type": "boolean",
+            "default": False,
+            "description": "Clear buffered console_logs or network_requests after reading",
+        },
+        "cdp_port": {
+            "type": "integer",
+            "default": 0,
+            "description": "Local loopback Chromium remote debugging port for action='attach_cdp' (e.g. 9222)",
+        },
         "script": {"type": "string", "default": "", "description": "JavaScript expression or arrow function"},
         "full_page": {"type": "boolean", "default": False, "description": "Full page screenshot"},
         "save_path": {"type": "string", "default": "", "description": "Optional workspace output file or download directory path"},
@@ -3085,6 +3868,16 @@ class BrowserPackPlugin:
         tab_id: str = "",
         direction: str = "down",
         amount: int = 600,
+        file_paths: Optional[List[str]] = None,
+        key: str = "",
+        dialog_action: str = "status",
+        prompt_text: str = "",
+        level: str = "",
+        resource_type: str = "",
+        status_min: int = 0,
+        limit: int = 50,
+        clear: bool = False,
+        cdp_port: int = 0,
         script: str = "",
         full_page: bool = False,
         save_path: str = "",
@@ -3123,23 +3916,6 @@ class BrowserPackPlugin:
                 "error": f"Unsupported action `{action}` for {eff_prefix}_browser_use (expected {', '.join(BROWSER_USE_ACTIONS)}).",
             }
 
-        has_pw = False
-        if self.backend != "cdp":
-            try:
-                import playwright  # noqa: F401
-
-                has_pw = True
-            except ImportError:
-                has_pw = False
-        sys_browser_bin = find_system_chromium_binary()
-        if not has_pw and sys_browser_bin is None:
-            return {
-                "ok": False,
-                "pack": "browser",
-                "playwright_missing": True,
-                "error": "Neither Playwright nor a local Chromium/Chrome/Edge browser was found on this machine.",
-            }
-
         profile_dir = self.resolve_profile_dir(eff_prefix)
         prof_key = os.path.normcase(str(profile_dir.resolve()))
         eff_timeout_ms = max(1000, min(60000, int(timeout_ms or 15000)))
@@ -3151,6 +3927,7 @@ class BrowserPackPlugin:
                 had_login = _stop_managed_login_window_unlocked(prof_key)
             with self._lock:
                 self._owned_keys.discard(prof_key)
+            was_attached = bool(w is not None and w.attached_cdp_port > 0)
             if w is not None:
                 w.stop()
             elif not had_login:
@@ -3160,6 +3937,7 @@ class BrowserPackPlugin:
                 "pack": "browser",
                 "action": "close",
                 "closed": (w is not None) or had_login,
+                "detached": was_attached,
                 "profile_dir": str(profile_dir),
             }
 
@@ -3169,6 +3947,125 @@ class BrowserPackPlugin:
         eff_allow_lb = self._effective_allow_loopback_dev()
         eff_sr = self._effective_state_root()
         proxy_cfg = resolve_browser_proxy_settings(self.proxy_url)
+
+        if act == "attach_cdp":
+            target_port, a_err = _parse_and_validate_attach_cdp_target(
+                cdp_port,
+                url,
+                mcp_port=mcp_port,
+                blocked_local_ports=self._blocked_local_ports,
+                allow_loopback_dev=eff_allow_lb,
+            )
+            if a_err or target_port is None:
+                is_guard = bool(a_err and ("[LOCALPC " in a_err or ERR_SSRF_BLOCKED in a_err))
+                return {
+                    "ok": False,
+                    "pack": "browser",
+                    "action": "attach_cdp",
+                    "blocked_by_guardrail": is_guard,
+                    "blocked_by_ssrf_guard": is_guard,
+                    "error": a_err or "Invalid CDP attach target.",
+                }
+            dl_dir_a, dl_err_a = self._resolve_download_dir(ws_root, save_path, act)
+            if dl_err_a or dl_dir_a is None:
+                return {
+                    "ok": False,
+                    "pack": "browser",
+                    "action": "attach_cdp",
+                    "blocked_by_guardrail": True,
+                    "error": dl_err_a or "Invalid download directory.",
+                }
+            with _GLOBAL_WORKERS_LOCK:
+                prev_w = _GLOBAL_WORKERS.pop(prof_key, None)
+                _stop_managed_login_window_unlocked(prof_key)
+            if prev_w is not None:
+                prev_w.stop()
+            new_w = _IsolatedBrowserWorker(
+                profile_dir.resolve(),
+                backend_mode="cdp",
+                explicit_proxy=self.proxy_url,
+                attached_cdp_port=target_port,
+            )
+            with _GLOBAL_WORKERS_LOCK:
+                _GLOBAL_WORKERS[prof_key] = new_w
+            with self._lock:
+                self._owned_keys.add(prof_key)
+            attach_ssrf_ctx: Dict[str, Any] = {
+                "mcp_port": mcp_port,
+                "blocked_local_ports": self._blocked_local_ports,
+                "mcp_public_url": mcp_pub,
+                "is_remote_session": is_rem,
+                "is_closure_scoped": True,
+                "allow_loopback_dev": eff_allow_lb,
+                "guard": self.guard,
+                "state_root": str(eff_sr),
+                "download_dir": str(dl_dir_a),
+            }
+
+            def _attach_task(handles: Tuple[Callable[..., Tuple[Any, Any]], Callable[[], bool], Callable[[Any], None]]) -> Dict[str, Any]:
+                new_w.active_ssrf_ctx = dict(attach_ssrf_ctx)
+                ensure_page_fn, _, _ = handles
+                _, page_a = ensure_page_fn(attach_ssrf_ctx)
+                tabs_a = page_a.list_tabs_cdp() if isinstance(page_a, _HeadlessCdpPage) else []
+                clean_tabs_a = [
+                    {
+                        **{k: v for k, v in t.items() if not k.startswith("_")},
+                        "url": _redact_optional(self.guard, str(t.get("url") or "")),
+                        "title": _redact_optional(self.guard, str(t.get("title") or "")),
+                    }
+                    for t in tabs_a
+                ]
+                return {
+                    "ok": True,
+                    "pack": "browser",
+                    "action": "attach_cdp",
+                    "attached": True,
+                    "owns_process": False,
+                    "backend": new_w.active_backend,
+                    "cdp_port": target_port,
+                    "browser_version": getattr(page_a, "browser_version", ""),
+                    "url": _redact_optional(self.guard, str(page_a.url or "")),
+                    "title": _redact_optional(self.guard, str(page_a.title() or "")),
+                    "tab_count": len(clean_tabs_a),
+                    "tabs": clean_tabs_a,
+                }
+
+            try:
+                return new_w.submit(_attach_task, timeout_sec=(eff_timeout_ms / 1000.0) + 5.0)
+            except Exception as exc:
+                with _GLOBAL_WORKERS_LOCK:
+                    if _GLOBAL_WORKERS.get(prof_key) is new_w:
+                        _GLOBAL_WORKERS.pop(prof_key, None)
+                with self._lock:
+                    self._owned_keys.discard(prof_key)
+                new_w.stop()
+                return {
+                    "ok": False,
+                    "pack": "browser",
+                    "action": "attach_cdp",
+                    "cdp_port": target_port,
+                    "error": f"Failed to attach to loopback CDP port {target_port}: {exc}",
+                }
+
+        has_pw = False
+        if self.backend != "cdp":
+            try:
+                import playwright  # noqa: F401
+
+                has_pw = True
+            except ImportError:
+                has_pw = False
+        sys_browser_bin = find_system_chromium_binary()
+        with _GLOBAL_WORKERS_LOCK:
+            w_exist = _GLOBAL_WORKERS.get(prof_key)
+            has_attached_worker = bool(w_exist is not None and w_exist._alive and w_exist.attached_cdp_port > 0)
+        if not has_pw and sys_browser_bin is None and not has_attached_worker:
+            return {
+                "ok": False,
+                "pack": "browser",
+                "playwright_missing": True,
+                "error": "Neither Playwright nor a local Chromium/Chrome/Edge browser was found on this machine.",
+            }
 
         if act == "open_login_window":
             if sys_browser_bin is None:
@@ -3265,7 +4162,90 @@ class BrowserPackPlugin:
                 }
             validated_url = v_url
 
-        dl_dir, dl_err = self._resolve_download_dir(ws_root, save_path, act)
+        validated_upload_paths: List[str] = []
+        if act == "upload_file":
+            raw_fps: List[str] = []
+            if isinstance(file_paths, (list, tuple)):
+                raw_fps = [str(p or "").strip() for p in file_paths if str(p or "").strip()]
+            elif isinstance(file_paths, str) and file_paths.strip():
+                raw_fps = [file_paths.strip()]
+            if not raw_fps:
+                fallback_fp = str(value or save_path or "").strip()
+                if fallback_fp:
+                    raw_fps = [fallback_fp]
+            if not raw_fps:
+                return {
+                    "ok": False,
+                    "pack": "browser",
+                    "action": "upload_file",
+                    "error": "`file_paths` (1..20 authorized file paths) is required for action='upload_file'.",
+                }
+            if len(raw_fps) > 20:
+                return {
+                    "ok": False,
+                    "pack": "browser",
+                    "action": "upload_file",
+                    "error": f"Too many files ({len(raw_fps)}); maximum is 20 per upload_file call.",
+                }
+            for rfp in raw_fps:
+                cand_p = self.guard.normalize_target_path(rfp, base_dir=str(ws_root))
+                real_p = cand_p.resolve()
+                for check_p in (cand_p, real_p):
+                    g_err = self.guard.check_path_access(check_p, mode="read", tool_name="browser_use")
+                    if g_err:
+                        return {
+                            "ok": False,
+                            "pack": "browser",
+                            "action": "upload_file",
+                            "blocked_by_guardrail": True,
+                            "error": g_err,
+                        }
+                eff_sr_resolved = eff_sr.resolve()
+                try:
+                    real_p.relative_to(eff_sr_resolved)
+                    in_state_root = True
+                except ValueError:
+                    in_state_root = False
+                if in_state_root:
+                    return {
+                        "ok": False,
+                        "pack": "browser",
+                        "action": "upload_file",
+                        "blocked_by_guardrail": True,
+                        "error": f"[GUARD CREDENTIAL ISOLATION]: Refusing to upload file inside Cosmos state_root `{cand_p.name}` via browser_use.",
+                    }
+                is_secret_name = False
+                for nm_low in (cand_p.name.lower(), real_p.name.lower()):
+                    is_env_secret = (
+                        (nm_low == ".env" or nm_low.startswith(".env."))
+                        and not nm_low.endswith((".example", ".sample", ".template", ".dist"))
+                    )
+                    is_key_secret = (
+                        nm_low.endswith((".pem", ".key", ".p12", ".pfx"))
+                        or nm_low.startswith(("id_rsa", "id_ed25519", "id_ecdsa"))
+                        or nm_low in ("auth.json", "totp_secret.key", "owner_password.txt", "credentials.json")
+                    )
+                    if is_env_secret or is_key_secret:
+                        is_secret_name = True
+                        break
+                if is_secret_name:
+                    return {
+                        "ok": False,
+                        "pack": "browser",
+                        "action": "upload_file",
+                        "blocked_by_guardrail": True,
+                        "error": f"[GUARD CREDENTIAL ISOLATION]: Refusing to upload sensitive credential/secret file `{cand_p.name}` via browser_use.",
+                    }
+                if not real_p.is_file():
+                    return {
+                        "ok": False,
+                        "pack": "browser",
+                        "action": "upload_file",
+                        "error": f"Upload file not found or not a regular file: `{rfp}`",
+                    }
+                validated_upload_paths.append(str(real_p))
+
+        dl_dir, dl_err = self._resolve_download_dir(ws_root, "" if act == "upload_file" else save_path, act)
         if dl_err or dl_dir is None:
             return {
                 "ok": False,
@@ -3370,7 +4350,7 @@ class BrowserPackPlugin:
                 ctx_obj, page = ensure_page_fn(task_ctx)
             except TypeError:
                 ctx_obj, page = ensure_page_fn()
-            if is_rem and act in ("click", "fill", "select", "scroll"):
+            if is_rem and act in ("click", "fill", "select", "scroll", "upload_file", "press_key"):
                 pre_err = _verify_post_nav_url(page)
                 if pre_err:
                     return {
@@ -3692,6 +4672,265 @@ class BrowserPackPlugin:
                     **sc_dict,
                 }
 
+            if act == "upload_file":
+                norm_sel = _normalize_browser_selector(selector)
+                if not norm_sel:
+                    return {
+                        "ok": False,
+                        "pack": "browser",
+                        "action": "upload_file",
+                        "error": "`selector` (CSS selector or snapshot ref like 'e1') is required for action='upload_file'.",
+                    }
+                if isinstance(page, _HeadlessCdpPage):
+                    up_res = page.upload_file_cdp(norm_sel, validated_upload_paths)
+                    if not up_res.get("ok"):
+                        return {"ok": False, "pack": "browser", "action": "upload_file", "selector": norm_sel, **up_res}
+                else:
+                    up_tok = f"up_{secrets.token_hex(5)}"
+                    up_meta = page.evaluate(
+                        _RESOLVE_FILE_INPUT_DOM_JS,
+                        {"sel": norm_sel, "fileCount": len(validated_upload_paths), "uploadTok": up_tok},
+                    )
+                    up_dict = up_meta if isinstance(up_meta, dict) else {"ok": False, "error": "Unexpected file input resolution."}
+                    if not up_dict.get("ok"):
+                        return {"ok": False, "pack": "browser", "action": "upload_file", "selector": norm_sel, **up_dict}
+                    try:
+                        page.locator(f'[data-lpc-upload-tok="{up_tok}"]').first.set_input_files(
+                            validated_upload_paths,
+                            timeout=eff_timeout_ms,
+                        )
+                    finally:
+                        with contextlib.suppress(Exception):
+                            page.evaluate(
+                                "(t) => { const el = document.querySelector('[data-lpc-upload-tok=\"' + t + '\"]'); if (el) el.removeAttribute('data-lpc-upload-tok'); }",
+                                up_tok,
+                            )
+                if eff_wait_ms > 0:
+                    page.wait_for_timeout(eff_wait_ms)
+                post_err = _verify_post_nav_url(page)
+                if post_err:
+                    return {
+                        "ok": False,
+                        "pack": "browser",
+                        "action": "upload_file",
+                        "blocked_by_guardrail": True,
+                        "blocked_by_ssrf_guard": True,
+                        "error": post_err,
+                    }
+                return {
+                    "ok": True,
+                    "pack": "browser",
+                    "action": "upload_file",
+                    "selector": norm_sel,
+                    "uploaded_files": [Path(p).name for p in validated_upload_paths],
+                    "file_count": len(validated_upload_paths),
+                    "url": page.url,
+                    "title": page.title(),
+                }
+
+            if act == "press_key":
+                clean_key = (key or text or value or "").strip()
+                if not clean_key:
+                    return {
+                        "ok": False,
+                        "pack": "browser",
+                        "action": "press_key",
+                        "error": "`key` (e.g. 'Enter', 'Escape', 'Tab', 'Control+a') is required for action='press_key'.",
+                    }
+                norm_sel = _normalize_browser_selector(selector) if (selector or "").strip() else ""
+                if norm_sel:
+                    f_res = page.evaluate(_FOCUS_VISIBLE_DOM_JS, {"sel": norm_sel})
+                    f_dict = f_res if isinstance(f_res, dict) else {"ok": False, "error": "Unexpected focus response."}
+                    if not f_dict.get("ok"):
+                        return {"ok": False, "pack": "browser", "action": "press_key", "selector": norm_sel, **f_dict}
+                if isinstance(page, _HeadlessCdpPage):
+                    try:
+                        page.press_key_cdp(clean_key)
+                    except ValueError as k_exc:
+                        return {"ok": False, "pack": "browser", "action": "press_key", "error": str(k_exc)}
+                else:
+                    page.keyboard.press(_normalize_pw_key(clean_key))
+                if eff_wait_ms > 0:
+                    page.wait_for_timeout(eff_wait_ms)
+                post_err = _verify_post_nav_url(page)
+                if post_err:
+                    return {
+                        "ok": False,
+                        "pack": "browser",
+                        "action": "press_key",
+                        "blocked_by_guardrail": True,
+                        "blocked_by_ssrf_guard": True,
+                        "error": post_err,
+                    }
+                raw_dlgs = page.dialog_history if isinstance(page, _HeadlessCdpPage) else worker.pw_dialog_history
+                recent_dlgs = [
+                    {**d, "message": _redact_optional(self.guard, str(d.get("message") or ""))}
+                    for d in raw_dlgs[-5:]
+                ]
+                return {
+                    "ok": True,
+                    "pack": "browser",
+                    "action": "press_key",
+                    "key": clean_key,
+                    "selector": norm_sel,
+                    "url": page.url,
+                    "title": page.title(),
+                    "dialogs_recent": recent_dlgs,
+                }
+
+            if act == "dialog":
+                d_act = (dialog_action or value or "status").strip().lower()
+                if d_act not in ("status", "accept", "dismiss", "auto_accept", "auto_dismiss"):
+                    return {
+                        "ok": False,
+                        "pack": "browser",
+                        "action": "dialog",
+                        "error": f"Unsupported dialog_action `{dialog_action}` (expected status|accept|dismiss|auto_accept|auto_dismiss).",
+                    }
+                eff_prompt = str(prompt_text or text or "")
+                is_cdp = isinstance(page, _HeadlessCdpPage)
+                if is_cdp:
+                    page._pump_cdp_events(wait_sec=0.05)
+                handled_pending = False
+                armed_for_next = False
+                if d_act in ("accept", "dismiss"):
+                    rule_obj = {"accept": d_act == "accept", "prompt_text": eff_prompt}
+                    if is_cdp:
+                        hdl_p: Dict[str, Any] = {"accept": d_act == "accept"}
+                        if d_act == "accept" and eff_prompt:
+                            hdl_p["promptText"] = eff_prompt
+                        try:
+                            page._cdp_call("Page.handleJavaScriptDialog", hdl_p, timeout=1.0, record_events=False)
+                            handled_pending = True
+                            page._next_dialog_rule = None
+                        except Exception:
+                            page._next_dialog_rule = rule_obj
+                            armed_for_next = True
+                    else:
+                        worker.pw_next_dialog_rule = rule_obj
+                        armed_for_next = True
+                elif d_act in ("auto_accept", "auto_dismiss"):
+                    if is_cdp:
+                        page.dialog_policy = d_act
+                        page._next_dialog_rule = None
+                    else:
+                        worker.pw_dialog_policy = d_act
+                        worker.pw_next_dialog_rule = None
+                cur_pol = page.dialog_policy if is_cdp else worker.pw_dialog_policy
+                cur_rule = page._next_dialog_rule if is_cdp else worker.pw_next_dialog_rule
+                raw_hist = page.dialog_history if is_cdp else worker.pw_dialog_history
+                red_hist = [
+                    {**d, "message": _redact_optional(self.guard, str(d.get("message") or ""))}
+                    for d in raw_hist[-20:]
+                ]
+                return {
+                    "ok": True,
+                    "pack": "browser",
+                    "action": "dialog",
+                    "dialog_action": d_act,
+                    "policy": cur_pol,
+                    "handled_pending": handled_pending,
+                    "armed_for_next": armed_for_next,
+                    "next_dialog_rule": dict(cur_rule) if cur_rule is not None else None,
+                    "total_count": len(raw_hist),
+                    "dialogs": red_hist,
+                }
+
+            if act == "console_logs":
+                eff_limit = max(1, min(200, int(limit or 50)))
+                eff_level = (level or "").strip().lower()
+                is_cdp = isinstance(page, _HeadlessCdpPage)
+                if is_cdp:
+                    page._pump_cdp_events(wait_sec=0.05)
+                else:
+                    page.wait_for_timeout(30)
+                buf = page.console_logs if is_cdp else worker.pw_console_logs
+                filtered = [
+                    entry for entry in buf
+                    if (not eff_level or eff_level == "all" or str(entry.get("level") or "").lower() == eff_level)
+                ]
+                total = len(filtered)
+                sliced = [
+                    {
+                        **entry,
+                        "text": _redact_optional(self.guard, str(entry.get("text") or "")),
+                        "url": _redact_optional(self.guard, str(entry.get("url") or "")),
+                    }
+                    for entry in filtered[-eff_limit:]
+                ]
+                if bool(clear):
+                    buf.clear()
+                return {
+                    "ok": True,
+                    "pack": "browser",
+                    "action": "console_logs",
+                    "level_filter": eff_level,
+                    "total_count": total,
+                    "returned_count": len(sliced),
+                    "truncated": total > len(sliced),
+                    "cleared": bool(clear),
+                    "logs": sliced,
+                }
+
+            if act == "network_requests":
+                eff_limit = max(1, min(200, int(limit or 50)))
+                eff_status_min = max(0, int(status_min or 0))
+                eff_url_q = (url or "").strip().lower()
+                eff_rtype = (resource_type or "").strip().lower()
+                is_cdp = isinstance(page, _HeadlessCdpPage)
+                if is_cdp:
+                    page._pump_cdp_events(wait_sec=0.05)
+                else:
+                    page.wait_for_timeout(30)
+                buf_n = page.network_requests if is_cdp else worker.pw_network_requests
+                filtered_n = []
+                for entry in buf_n:
+                    if eff_url_q and eff_url_q not in str(entry.get("url") or "").lower():
+                        continue
+                    if eff_rtype and str(entry.get("resource_type") or "").lower() != eff_rtype:
+                        continue
+                    if eff_status_min > 0:
+                        st = entry.get("status")
+                        if st is None or int(st) < eff_status_min:
+                            continue
+                    filtered_n.append(entry)
+                total_n = len(filtered_n)
+                sliced_n = [
+                    {
+                        **entry,
+                        "url": _redact_optional(self.guard, str(entry.get("url") or "")),
+                        "failure_text": _redact_optional(self.guard, str(entry.get("failure_text") or "")),
+                    }
+                    for entry in filtered_n[-eff_limit:]
+                ]
+                if bool(clear):
+                    buf_n.clear()
+                    if is_cdp:
+                        page._network_by_id.clear()
+                    else:
+                        worker._pw_network_by_obj.clear()
+                blk_buf = page.blocked_subresource_urls if is_cdp else worker.blocked_subresource_urls
+                red_blk = [
+                    {
+                        "url": _redact_optional(self.guard, str(b.get("url") or "")),
+                        "resource_type": str(b.get("resource_type") or ""),
+                        "error": _redact_optional(self.guard, str(b.get("error") or "")),
+                    }
+                    for b in blk_buf[-10:]
+                ]
+                return {
+                    "ok": True,
+                    "pack": "browser",
+                    "action": "network_requests",
+                    "total_count": total_n,
+                    "returned_count": len(sliced_n),
+                    "truncated": total_n > len(sliced_n),
+                    "cleared": bool(clear),
+                    "blocked_subresource_count": len(blk_buf),
+                    "blocked_subresources": red_blk,
+                    "requests": sliced_n,
+                }
+
             if act == "evaluate":
                 expr = (script or text or "").strip()
                 if not expr:
@@ -3784,7 +5023,7 @@ class BrowserPackPlugin:
             title="Isolated Headless Browser Pack",
             description=(
                 "Isolated managed browser (`state_root/browser_profile`): "
-                "`action='open'|'snapshot'|'click'|'fill'|'select'|'scroll'|'list_tabs'|'switch_tab'|'open_login_window'|'screenshot'|'evaluate'|'close'`."
+                "`action='open'|'snapshot'|'click'|'fill'|'select'|'scroll'|'upload_file'|'press_key'|'dialog'|'console_logs'|'network_requests'|'attach_cdp'|'list_tabs'|'switch_tab'|'open_login_window'|'screenshot'|'evaluate'|'close'`."
             ),
             pack_id=self.pack_id,
             action_enum=BROWSER_USE_ACTIONS,
