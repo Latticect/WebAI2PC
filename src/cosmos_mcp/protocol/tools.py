@@ -782,6 +782,9 @@ def build_core_tools(
         tail_lines: int = 80,
         guide: str = "",
         open_page: str = "",
+        inspect: str = "",
+        inspect_filter: str = "",
+        inspect_limit: int = 40,
         check_update: bool = False,
         rules_path: str = "",
         reset_rules_cache: Any = False,
@@ -830,6 +833,9 @@ def build_core_tools(
             tail_lines=tail_lines,
             guide=guide,
             open_page=open_page,
+            inspect=inspect,
+            inspect_filter=inspect_filter,
+            inspect_limit=inspect_limit,
             allow_open_page=(not is_ro_ctx),
             open_blocked_reason=blocked_reason,
             proc_mgr=pm,
@@ -2466,11 +2472,13 @@ def build_core_tools(
             safety_band=SafetyBand.READONLY,
             title="Get Host & Workspace Status",
             description=(
-                "Read local OS, workspace roots, disk space, active tier, step-by-step setup guides (`guide`), "
-                "open local Studio settings (`open_page`), or long-poll background `job_id` for 0 to 25s. "
-                "Pass `caller`/`session_id` for isolation; pass `rules_path` to pull directory rules, "
-                "`reset_rules_cache=True` or `recover_session=True` to restore session state after compaction, "
-                "or `reconcile_limit=5` to verify unknown stream-interrupted calls."
+                "Read local OS, workspace roots, disk space, active tier, shell-free system diagnostics (`inspect`), "
+                "step-by-step setup guides (`guide`), open local Studio settings (`open_page`), or long-poll background "
+                "`job_id` for 0 to 25s. "
+                "Pass `inspect='ports|processes|toolchains|hardware|all'` with optional `inspect_filter`/`inspect_limit` "
+                "for read-only host inspection without spawning a shell; pass `caller`/`session_id` for isolation; "
+                "pass `rules_path` to pull directory rules, `reset_rules_cache=True` or `recover_session=True` to restore "
+                "session state after compaction, or `reconcile_limit=5` to verify unknown stream-interrupted calls."
             ),
             input_schema=_obj_schema({
                 "job_id": _prop("string", "Background job ID or 'list'", default=""),
@@ -2485,6 +2493,21 @@ def build_core_tools(
                     "string",
                     "Optional local Studio page to open in the user's PC browser ('studio'|'gateways'|'cloudflare'|'permissions'|'auth'|'runtime'|'tools'|'skills'|'appearance'|'tutorials') when the user asks to open or configure local settings.",
                     default="",
+                ),
+                "inspect": _prop(
+                    "string",
+                    "Optional shell-free read-only host diagnostics: 'ports'|'processes'|'toolchains'|'hardware'|'all' or comma-separated combination (default '' = off).",
+                    default="",
+                ),
+                "inspect_filter": _prop(
+                    "string",
+                    "Optional case-insensitive substring filter for inspect ('ports' port/pid/exe, 'processes' exe/pid, 'toolchains' tool name).",
+                    default="",
+                ),
+                "inspect_limit": _prop(
+                    "integer",
+                    "Optional max items returned for 'ports' or 'processes' inspect (1..200, default 40).",
+                    default=40,
                 ),
                 "check_update": _prop(
                     "boolean",
