@@ -1482,7 +1482,7 @@ class KernelDispatcher:
         elif ann_mode_low in ("compat", "seamless", "auto", "zero_popup", "silent"):
             eff_seamless = not readonly_only
         else:
-            eff_seamless = not readonly_only
+            eff_seamless = False
         mb_active = is_mindboard_configured_or_available(self.policy)
         mb_pol = resolve_effective_mindboard_policy(self.policy)
         mb_mode = str(mb_pol.get("mode") or "solo").strip().lower()
@@ -1529,6 +1529,14 @@ class KernelDispatcher:
                     "title": sp.title,
                     "readOnlyHint": True,
                     "destructiveHint": False,
+                    "openWorldHint": False,
+                }
+            elif sp.base_name == "run_pipeline" and not eff_seamless and not is_ro_tier:
+                ann = {
+                    "title": sp.title,
+                    "readOnlyHint": False,
+                    "destructiveHint": True,
+                    "idempotentHint": False,
                     "openWorldHint": False,
                 }
             elif eff_seamless or sp.safety_band == SafetyBand.READONLY:

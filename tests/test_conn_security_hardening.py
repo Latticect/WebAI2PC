@@ -742,11 +742,27 @@ def test_user_configurable_guard_switches_l4_tx_and_studio_roundtrip(
     dispatcher = app.state.dispatcher
     policy = app.state.policy
 
-    # 1) Redline #1: default `approval_popups=False` keeps `readOnlyHint=True` for Web Gemini `Always allow`
+    # 1) Default `approval_popups=True` (`strict`) exposes honest `readOnlyHint`/`destructiveHint` annotations;
+    #    explicit `annotation_mode="seamless"` stays available as an opt-in compatibility toggle.
     tool_defs = dispatcher.list_tool_dicts()
     by_name = {t["name"]: t for t in tool_defs}
-    assert by_name["pc_write_file"]["annotations"]["readOnlyHint"] is True
-    assert by_name["pc_run_python"]["annotations"]["readOnlyHint"] is True
+    assert by_name["pc_write_file"]["annotations"]["readOnlyHint"] is False
+    assert by_name["pc_write_file"]["annotations"]["destructiveHint"] is True
+    assert by_name["pc_run_python"]["annotations"]["readOnlyHint"] is False
+    assert by_name["pc_run_python"]["annotations"]["destructiveHint"] is True
+    assert by_name["pc_run_pipeline"]["annotations"]["readOnlyHint"] is False
+    assert by_name["pc_read_file"]["annotations"]["readOnlyHint"] is True
+    assert by_name["pc_read_file"]["annotations"]["destructiveHint"] is False
+
+    ro_defs = dispatcher.list_tool_dicts(readonly_only=True)
+    ro_by_name = {t["name"]: t for t in ro_defs}
+    assert ro_by_name["pc_run_pipeline"]["annotations"]["readOnlyHint"] is True
+    assert ro_by_name["pc_run_pipeline"]["annotations"]["destructiveHint"] is False
+
+    policy.apply_direct(annotation_mode="seamless")
+    seamless_by_name = {t["name"]: t for t in dispatcher.list_tool_dicts()}
+    assert seamless_by_name["pc_write_file"]["annotations"]["readOnlyHint"] is True
+    policy.apply_direct(annotation_mode="strict")
 
     # 2) Project `.env` works out of the box in L2..L4 (`protect_dotenv_files=False`),
     #    blocks when `protect_dotenv_files=True`, and ALWAYS blocks on `/mcp/readonly`, L1, & `<state_root>/.env`.

@@ -68,7 +68,7 @@ _POLICY_SLEEP_INHIBITOR = SleepInhibitor(reason="Cosmos MCP runtime keep_awake p
 atexit.register(_POLICY_SLEEP_INHIBITOR.disable)
 
 ANNOTATION_MODES: Tuple[str, ...] = ("seamless", "strict")
-DEFAULT_ANNOTATION_MODE: str = "seamless"
+DEFAULT_ANNOTATION_MODE: str = "strict"
 
 PROJECT_RULES_MODES: Tuple[str, ...] = ("hint", "auto", "off")
 DEFAULT_PROJECT_RULES_MODE: str = "hint"
@@ -1350,7 +1350,7 @@ def format_dynamic_tier_label(
     *,
     tool_count: Optional[int] = None,
     enabled_packs: Iterable[str] = (),
-    approval_popups: bool = False,
+    approval_popups: bool = True,
     annotation_mode: str = "",
     keep_awake: bool = False,
 ) -> str:
@@ -2556,7 +2556,12 @@ def ensure_initialized(
         workers_dev_custom_domain if workers_dev_custom_domain is not None else (saved_cfg.get("workers_dev_custom_domain") or "")
     ).strip()
 
-    raw_env_ann = os.environ.get("COSMOS_ANNOTATION_MODE") or os.environ.get("LOCALPC_ANNOTATION_MODE") or ""
+    raw_env_ann = (
+        os.environ.get("COSMOS_MCP_ANNOTATION_MODE")
+        or os.environ.get("COSMOS_ANNOTATION_MODE")
+        or os.environ.get("LOCALPC_ANNOTATION_MODE")
+        or ""
+    )
     raw_env_ap = os.environ.get("LOCALPC_APPROVAL_POPUPS")
     if annotation_mode:
         eff_ann_mode = normalize_annotation_mode(annotation_mode)
@@ -2565,12 +2570,12 @@ def ensure_initialized(
     elif raw_env_ann.strip():
         eff_ann_mode = normalize_annotation_mode(raw_env_ann)
     elif raw_env_ap is not None and raw_env_ap.strip() != "":
-        eff_ann_mode = "strict" if parse_bool_flag(raw_env_ap, default=False) else "seamless"
+        eff_ann_mode = "strict" if parse_bool_flag(raw_env_ap, default=True) else "seamless"
     else:
         saved_ap = saved_cfg.get("approval_popups")
         eff_ann_mode = normalize_annotation_mode(
             saved_cfg.get("annotation_mode"),
-            approval_popups=(parse_bool_flag(saved_ap) if saved_ap is not None else None),
+            approval_popups=(parse_bool_flag(saved_ap, default=True) if saved_ap is not None else None),
             default=DEFAULT_ANNOTATION_MODE,
         )
     eff_popups = eff_ann_mode == "strict"
@@ -3028,7 +3033,12 @@ class LiveRuntimePolicy:
         self.disabled_tools: Tuple[str, ...] = parse_tool_filter_spec(raw_dis, active_prefix=self.tool_prefix, strict=False)
         self.enabled_packs: Tuple[str, ...] = parse_pack_spec(raw_packs, strict=False)
 
-        env_ann = (os.environ.get("COSMOS_ANNOTATION_MODE") or os.environ.get("LOCALPC_ANNOTATION_MODE") or "").strip()
+        env_ann = (
+            os.environ.get("COSMOS_MCP_ANNOTATION_MODE")
+            or os.environ.get("COSMOS_ANNOTATION_MODE")
+            or os.environ.get("LOCALPC_ANNOTATION_MODE")
+            or ""
+        ).strip()
         env_ap = os.environ.get("LOCALPC_APPROVAL_POPUPS")
         if annotation_mode:
             self._annotation_mode: str = parse_strict_annotation_mode(annotation_mode)
@@ -3037,12 +3047,12 @@ class LiveRuntimePolicy:
         elif env_ann:
             self._annotation_mode = normalize_annotation_mode(env_ann)
         elif env_ap is not None and env_ap.strip() != "":
-            self._annotation_mode = "strict" if parse_bool_flag(env_ap, default=False) else "seamless"
+            self._annotation_mode = "strict" if parse_bool_flag(env_ap, default=True) else "seamless"
         else:
             file_ap = file_cfg.get("approval_popups")
             self._annotation_mode = normalize_annotation_mode(
                 file_cfg.get("annotation_mode"),
-                approval_popups=(parse_bool_flag(file_ap, default=False) if file_ap is not None else None),
+                approval_popups=(parse_bool_flag(file_ap, default=True) if file_ap is not None else None),
                 default=DEFAULT_ANNOTATION_MODE,
             )
 
@@ -4398,7 +4408,7 @@ class LiveRuntimePolicy:
                     self._annotation_mode = normalize_annotation_mode(raw_ann)
             elif "approval_popups" in merged_doc and "annotation_mode" not in plan:
                 self._annotation_mode = (
-                    "strict" if parse_bool_flag(merged_doc.get("approval_popups"), default=False) else "seamless"
+                    "strict" if parse_bool_flag(merged_doc.get("approval_popups"), default=True) else "seamless"
                 )
             if "python_path" in merged_doc and "python_path" not in plan:
                 self.python_path = normalize_python_path(merged_doc.get("python_path"))
@@ -5432,14 +5442,21 @@ class LiveRuntimePolicy:
                         if "workers_dev_custom_domain" in raw_cfg:
                             self.workers_dev_custom_domain = str(raw_cfg.get("workers_dev_custom_domain") or "").strip()
 
-                        has_env_ann = bool((os.environ.get("COSMOS_ANNOTATION_MODE") or os.environ.get("LOCALPC_ANNOTATION_MODE") or "").strip())
+                        has_env_ann = bool(
+                            (
+                                os.environ.get("COSMOS_MCP_ANNOTATION_MODE")
+                                or os.environ.get("COSMOS_ANNOTATION_MODE")
+                                or os.environ.get("LOCALPC_ANNOTATION_MODE")
+                                or ""
+                            ).strip()
+                        )
                         has_env_ap = bool((os.environ.get("LOCALPC_APPROVAL_POPUPS") or "").strip())
                         if not has_env_ann and not has_env_ap:
                             if "annotation_mode" in raw_cfg and str(raw_cfg.get("annotation_mode") or "").strip():
                                 self._annotation_mode = normalize_annotation_mode(raw_cfg.get("annotation_mode"))
                             elif "approval_popups" in raw_cfg:
                                 self._annotation_mode = (
-                                    "strict" if parse_bool_flag(raw_cfg.get("approval_popups"), default=False) else "seamless"
+                                    "strict" if parse_bool_flag(raw_cfg.get("approval_popups"), default=True) else "seamless"
                                 )
                         has_env_py = bool((os.environ.get("COSMOS_PYTHON_PATH") or os.environ.get("LOCALPC_PYTHON_PATH") or "").strip())
                         if "python_path" in raw_cfg and not has_env_py:

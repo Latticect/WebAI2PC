@@ -39,6 +39,7 @@ from urllib.parse import urlsplit
 import zlib
 
 from cosmos_mcp.core.config import (
+    DEFAULT_ANNOTATION_MODE,
     LiveRuntimePolicy,
     _clean_public_https_url,
     _compute_next_monotonic_policy_revision_locked,
@@ -48,6 +49,7 @@ from cosmos_mcp.core.config import (
     collect_pinned_gateway_urls,
     load_endpoint_secret,
     mode_to_gateway_slot,
+    normalize_annotation_mode,
     normalize_gateways_config,
     normalize_readonly_workspace_roots,
     parse_bool_flag,
@@ -878,7 +880,30 @@ def ensure_standalone_state(
 
     eff_packs = list(enabled_packs) if enabled_packs is not None else list(cfg_doc.get("enabled_packs") or [])
     eff_awake = bool(keep_awake) if keep_awake is not None else bool(cfg_doc.get("keep_awake", True))
-    eff_popups = bool(approval_popups) if approval_popups is not None else bool(cfg_doc.get("approval_popups", False))
+    if approval_popups is not None:
+        eff_popups = bool(approval_popups)
+    else:
+        raw_env_ann = (
+            os.environ.get("COSMOS_MCP_ANNOTATION_MODE")
+            or os.environ.get("COSMOS_ANNOTATION_MODE")
+            or os.environ.get("LOCALPC_ANNOTATION_MODE")
+            or ""
+        ).strip()
+        raw_env_ap = os.environ.get("LOCALPC_APPROVAL_POPUPS")
+        if raw_env_ann:
+            eff_popups = normalize_annotation_mode(raw_env_ann) == "strict"
+        elif raw_env_ap is not None and raw_env_ap.strip() != "":
+            eff_popups = parse_bool_flag(raw_env_ap, default=(DEFAULT_ANNOTATION_MODE == "strict"))
+        else:
+            saved_ap = cfg_doc.get("approval_popups")
+            eff_popups = (
+                normalize_annotation_mode(
+                    cfg_doc.get("annotation_mode"),
+                    approval_popups=(parse_bool_flag(saved_ap, default=True) if saved_ap is not None else None),
+                    default=DEFAULT_ANNOTATION_MODE,
+                )
+                == "strict"
+            )
     eff_port = int(port or cfg_doc.get("port") or 8096)
 
     if tunnel_token is not None:
@@ -3117,8 +3142,8 @@ def build_cli_parser() -> argparse.ArgumentParser:
         sp.add_argument("--enable-pack", default=None, help="开启扩展能力包：browser / desktop / browser,desktop / none")
         sp.add_argument("--keep-awake", dest="keep_awake", action="store_true", default=None, help="开启系统防休眠锁（默认开启）")
         sp.add_argument("--no-keep-awake", dest="keep_awake", action="store_false", help="关闭系统防休眠锁")
-        sp.add_argument("--approval-popups", dest="approval_popups", action="store_true", default=None, help="开启写/执行宿主确认弹窗")
-        sp.add_argument("--no-approval-popups", dest="approval_popups", action="store_false", help="关闭确认弹窗（默认免打扰）")
+        sp.add_argument("--approval-popups", dest="approval_popups", action="store_true", default=None, help="开启写/执行真实读写注解与宿主确认（默认开启）")
+        sp.add_argument("--no-approval-popups", dest="approval_popups", action="store_false", help="关闭宿主确认（切为免弹窗兼容注解）")
         sp.add_argument("--device-label", default="", help="设备显示名称")
         sp.add_argument("--public-url", default="", help="自定义或固定公网 HTTPS 地址")
         sp.add_argument("--vps-ssh", default="", help="VPS SSH 目标（如 user@vps.example.com）")
@@ -3182,8 +3207,8 @@ def build_cli_parser() -> argparse.ArgumentParser:
     sp_perm.add_argument("--vps-identity-file", default=None, help="设置 VPS SSH 私钥文件路径")
     sp_perm.add_argument("--keep-awake", dest="keep_awake", action="store_true", default=None, help="开启防休眠")
     sp_perm.add_argument("--no-keep-awake", dest="keep_awake", action="store_false", help="关闭防休眠")
-    sp_perm.add_argument("--approval-popups", dest="approval_popups", action="store_true", default=None, help="开启确认弹窗")
-    sp_perm.add_argument("--no-approval-popups", dest="approval_popups", action="store_false", help="关闭确认弹窗")
+    sp_perm.add_argument("--approval-popups", dest="approval_popups", action="store_true", default=None, help="开启写/执行真实读写注解与宿主确认（默认开启）")
+    sp_perm.add_argument("--no-approval-popups", dest="approval_popups", action="store_false", help="关闭宿主确认（切为免弹窗兼容注解）")
     sp_perm.add_argument("--tray", dest="tray_enabled", action="store_true", default=None, help="开启系统托盘图标")
     sp_perm.add_argument("--disable-tray", dest="tray_enabled", action="store_false", help="关闭系统托盘图标")
     sp_perm.add_argument("--reset-l4-on-reboot", dest="reset_l4_on_reboot", action="store_true", default=None, help="开启重启后 L4 自动回落 L3（默认开启）")

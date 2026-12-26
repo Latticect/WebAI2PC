@@ -469,7 +469,7 @@ def test_tray_readonly_toggle_preserves_l4_and_tri_layer_alignment(tmp_path: Pat
     ws = tmp_path / "ws_tray_l4"
     ws.mkdir()
 
-    # 1) Preserve `.srv.us` fixed URL + `seamless` annotation_mode on `cli.ensure_standalone_state`
+    # 1) Preserve `.srv.us` fixed URL + default `strict` annotation_mode on `cli.ensure_standalone_state`
     cli.ensure_standalone_state(
         st,
         port=18430,
@@ -482,7 +482,13 @@ def test_tray_readonly_toggle_preserves_l4_and_tri_layer_alignment(tmp_path: Pat
     res_cli = cli.ensure_standalone_state(st, port=18430)
     cfg_doc = json.loads((st / "config" / "service.json").read_text(encoding="utf-8"))
     assert cfg_doc["public_base"] == "https://keepfixed88.srv.us"
-    assert cfg_doc["annotation_mode"] == "seamless"
+    assert cfg_doc["annotation_mode"] == "strict"
+    assert cfg_doc["approval_popups"] is True
+    cli.ensure_standalone_state(st, port=18430, approval_popups=False)
+    cfg_doc_opt = json.loads((st / "config" / "service.json").read_text(encoding="utf-8"))
+    assert cfg_doc_opt["annotation_mode"] == "seamless"
+    assert cfg_doc_opt["approval_popups"] is False
+    cli.ensure_standalone_state(st, port=18430, approval_popups=True)
     assert parse_strict_annotation_mode("seamless") == "seamless"
     assert parse_strict_annotation_mode("compat") == "seamless"
     assert parse_strict_annotation_mode("strict") == "strict"

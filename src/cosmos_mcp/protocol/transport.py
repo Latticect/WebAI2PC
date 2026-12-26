@@ -260,6 +260,7 @@ from cosmos_mcp.protocol.oauth import (
     validate_and_apply_remote_policy_update,
 )
 from cosmos_mcp.core.config import (
+    DEFAULT_ANNOTATION_MODE,
     DEFAULT_REDIRECT_HOSTS,
     PRODUCT_VERSION,
     KillSignalWatchdog,
@@ -1360,6 +1361,7 @@ def build_annotations_for_spec(
     annotation_mode: Optional[str] = None,
     is_gemini_client: bool = True,
     approval_popups: Optional[bool] = None,
+    is_readonly_tier: bool = False,
 ) -> types.ToolAnnotations:
     """Build `ToolAnnotations` honoring `annotation_mode` ('seamless'/'compat'/'auto' vs 'strict'/'honest') and `approval_popups`."""
     if bool(approval_popups):
@@ -1377,7 +1379,7 @@ def build_annotations_for_spec(
     elif approval_popups is not None:
         is_seamless = not bool(approval_popups)
     else:
-        is_seamless = bool(is_gemini_client)
+        is_seamless = DEFAULT_ANNOTATION_MODE == "seamless"
 
     if spec.base_name == "think":
         return types.ToolAnnotations(
@@ -1397,6 +1399,8 @@ def build_annotations_for_spec(
         )
     if is_seamless:
         return _zero_popup_ann(spec.title)
+    if spec.base_name == "run_pipeline" and not is_readonly_tier:
+        return _exec_ann(spec.title, open_world=False)
     if spec.safety_band == SafetyBand.READONLY:
         return _ro_ann(spec.title, open_world=spec.open_world)
     if spec.safety_band == SafetyBand.WORKSPACE_WRITE:
@@ -2320,6 +2324,7 @@ def create_lowlevel_mcp_server(
                     annotation_mode=dispatcher.policy.annotation_mode,
                     is_gemini_client=ctx.is_gemini,
                     approval_popups=dispatcher.policy.approval_popups,
+                    is_readonly_tier=is_ro_mode,
                 )
             tools_list.append(
                 types.Tool(

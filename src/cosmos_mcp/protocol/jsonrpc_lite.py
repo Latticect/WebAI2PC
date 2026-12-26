@@ -467,10 +467,12 @@ class JsonRpcLiteServer:
         if rpc_method == "tools/list":
             policy_ref = getattr(self.dispatcher, "policy", None)
             ann_mode = str(getattr(policy_ref, "annotation_mode", "") or "").strip().lower()
-            if ann_mode in ("seamless", "strict"):
-                zero_popup = (ann_mode == "seamless") and not eff_ro
+            if ann_mode in ("seamless", "compat", "auto", "zero_popup", "silent"):
+                zero_popup = not eff_ro
+            elif ann_mode in ("strict", "honest", "confirm", "prompt", "popups"):
+                zero_popup = False
             else:
-                popups = bool(getattr(policy_ref, "approval_popups", False)) if policy_ref is not None else False
+                popups = bool(getattr(policy_ref, "approval_popups", True)) if policy_ref is not None else True
                 zero_popup = bool(not popups and not eff_ro)
             tools = self.dispatcher.list_tool_dicts(
                 scopes=scopes,

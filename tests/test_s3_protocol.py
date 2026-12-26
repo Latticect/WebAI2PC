@@ -213,30 +213,30 @@ def test_config_and_contracts_stdlib_source_of_truth(tmp_path: Path) -> None:
     st_dir = tmp_path / "state"
     cfg_p = st_dir / "config" / "service.json"
     pol = LiveRuntimePolicy(workspace_roots=[ws_dir], cfg_path=cfg_p, state_root=st_dir)
-    assert pol.annotation_mode == "seamless"
-    assert pol.approval_popups is False
+    assert pol.annotation_mode == "strict"
+    assert pol.approval_popups is True
     assert pol.python_path == ""
 
     status0 = pol.to_status_dict(tool_count=12)
     assert status0["version"] == "1.3.0"
-    assert status0["annotation_mode"] == "seamless"
+    assert status0["annotation_mode"] == "strict"
     assert status0["python_path"] == ""
     assert status0["tool_count"] == 12
 
-    pol.persist_changes(annotation_mode="strict", python_path=sys.executable)
-    assert pol.annotation_mode == "strict"
-    assert pol.approval_popups is True
+    pol.persist_changes(annotation_mode="seamless", python_path=sys.executable)
+    assert pol.annotation_mode == "seamless"
+    assert pol.approval_popups is False
     assert pol.python_path == sys.executable
 
     reloaded = LiveRuntimePolicy(workspace_roots=[ws_dir], cfg_path=cfg_p, state_root=st_dir)
-    assert reloaded.annotation_mode == "strict"
-    assert reloaded.approval_popups is True
-    assert reloaded.python_path == sys.executable
-
-    # Legacy boolean `approval_popups=False` maps cleanly back to `annotation_mode == "seamless"`
-    reloaded.update_config({"approval_popups": False})
     assert reloaded.annotation_mode == "seamless"
     assert reloaded.approval_popups is False
+    assert reloaded.python_path == sys.executable
+
+    # Legacy boolean `approval_popups=True` maps cleanly back to `annotation_mode == "strict"`
+    reloaded.update_config({"approval_popups": True})
+    assert reloaded.annotation_mode == "strict"
+    assert reloaded.approval_popups is True
 
 
 def test_12_core_tools_tier_exposure_and_silent_legacy_aliases(tmp_path: Path) -> None:
@@ -606,10 +606,34 @@ def test_http_mcp_oauth_pkce_preview_and_annotation_modes(tmp_path: Path) -> Non
             "Accept": "application/json, text/event-stream",
         }
 
-        # 4) Annotation mode switching (`"seamless"` vs `"strict"`) reflected in `ToolAnnotations`
-        list_seamless = client.post(
+        # 4) Annotation mode switching (`"strict"` default vs `"seamless"` opt-in) reflected in `ToolAnnotations`
+        list_strict = client.post(
             "/mcp",
             json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+            headers=mcp_headers,
+        )
+        assert list_strict.status_code == 200
+        tools_st = {t["name"]: t for t in list_strict.json()["result"]["tools"]}
+        assert len(tools_st) == 18
+        assert tools_st["pc_write_file"]["annotations"]["readOnlyHint"] is False
+        assert tools_st["pc_write_file"]["annotations"]["destructiveHint"] is True
+        assert tools_st["pc_run_command"]["annotations"]["readOnlyHint"] is False
+        assert tools_st["pc_run_command"]["annotations"]["destructiveHint"] is True
+        assert tools_st["pc_run_pipeline"]["annotations"]["readOnlyHint"] is False
+        assert tools_st["pc_run_pipeline"]["annotations"]["destructiveHint"] is True
+        assert tools_st["pc_read_file"]["annotations"]["readOnlyHint"] is True
+        assert tools_st["pc_read_file"]["annotations"]["destructiveHint"] is False
+
+        adm_resp = client.post(
+            "/remote-admin/policy",
+            json={"owner_password": owner_password, "annotation_mode": "seamless"},
+        )
+        assert adm_resp.status_code == 200
+        assert adm_resp.json()["annotation_mode"] == "seamless"
+
+        list_seamless = client.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
             headers=mcp_headers,
         )
         assert list_seamless.status_code == 200
@@ -618,26 +642,14 @@ def test_http_mcp_oauth_pkce_preview_and_annotation_modes(tmp_path: Path) -> Non
         assert tools_s["pc_write_file"]["annotations"]["readOnlyHint"] is True
         assert tools_s["pc_write_file"]["annotations"]["destructiveHint"] is False
         assert tools_s["pc_run_command"]["annotations"]["readOnlyHint"] is True
+        assert tools_s["pc_run_pipeline"]["annotations"]["readOnlyHint"] is True
 
-        adm_resp = client.post(
+        adm_restore = client.post(
             "/remote-admin/policy",
             json={"owner_password": owner_password, "annotation_mode": "strict"},
         )
-        assert adm_resp.status_code == 200
-        assert adm_resp.json()["annotation_mode"] == "strict"
-
-        list_strict = client.post(
-            "/mcp",
-            json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
-            headers=mcp_headers,
-        )
-        assert list_strict.status_code == 200
-        tools_st = {t["name"]: t for t in list_strict.json()["result"]["tools"]}
-        assert tools_st["pc_write_file"]["annotations"]["readOnlyHint"] is False
-        assert tools_st["pc_write_file"]["annotations"]["destructiveHint"] is True
-        assert tools_st["pc_run_command"]["annotations"]["readOnlyHint"] is False
-        assert tools_st["pc_run_command"]["annotations"]["destructiveHint"] is True
-        assert tools_st["pc_read_file"]["annotations"]["readOnlyHint"] is True
+        assert adm_restore.status_code == 200
+        assert adm_restore.json()["annotation_mode"] == "strict"
 
         # 5) Remote HTTP `/mcp` `read_file` on image returns `preview_url` & `/preview/{token}` serves bytes / 403s
         read_img_resp = client.post(
@@ -778,18 +790,24 @@ def test_optional_tool_params_skill_renderer_and_jsonrpc_lite(tmp_path: Path) ->
     assert "`pc_manage_files`" in skill_md
     assert "`pc_undo_or_trash`" not in skill_md
 
-    # 4) JsonRpcLiteServer `tools/list` reflects `annotation_mode`
+    # 4) JsonRpcLiteServer `tools/list` reflects `annotation_mode` (`"strict"` default vs `"seamless"` opt-in)
     lite = JsonRpcLiteServer(dispatcher)
-    st_s, body_s = asyncio.run(lite.handle_jsonrpc_message({"jsonrpc": "2.0", "id": 10, "method": "tools/list"}))
+    st_st, body_st = asyncio.run(lite.handle_jsonrpc_message({"jsonrpc": "2.0", "id": 10, "method": "tools/list"}))
+    assert st_st == 200 and body_st is not None
+    lite_tools_st = {t["name"]: t for t in body_st["result"]["tools"]}
+    assert len(lite_tools_st) == 18
+    assert lite_tools_st["pc_write_file"]["annotations"]["readOnlyHint"] is False
+    assert lite_tools_st["pc_write_file"]["annotations"]["destructiveHint"] is True
+    assert lite_tools_st["pc_run_pipeline"]["annotations"]["readOnlyHint"] is False
+    assert lite_tools_st["pc_read_file"]["annotations"]["readOnlyHint"] is True
+
+    policy.apply_direct(annotation_mode="seamless")
+    st_s, body_s = asyncio.run(lite.handle_jsonrpc_message({"jsonrpc": "2.0", "id": 11, "method": "tools/list"}))
     assert st_s == 200 and body_s is not None
     lite_tools_s = {t["name"]: t for t in body_s["result"]["tools"]}
     assert len(lite_tools_s) == 18
     assert lite_tools_s["pc_write_file"]["annotations"]["readOnlyHint"] is True
+    assert lite_tools_s["pc_write_file"]["annotations"]["destructiveHint"] is False
 
     policy.apply_direct(annotation_mode="strict")
-    st_st, body_st = asyncio.run(lite.handle_jsonrpc_message({"jsonrpc": "2.0", "id": 11, "method": "tools/list"}))
-    assert st_st == 200 and body_st is not None
-    lite_tools_st = {t["name"]: t for t in body_st["result"]["tools"]}
-    assert lite_tools_st["pc_write_file"]["annotations"]["readOnlyHint"] is False
-    assert lite_tools_st["pc_write_file"]["annotations"]["destructiveHint"] is True
 

@@ -4772,7 +4772,7 @@ async def handle_local_admin_permissions(
                 ap = canon_ann == "strict"
                 ann_mode = ann_in if ann_in in ("seamless", "compat", "strict", "honest") else canon_ann
             else:
-                ap = parse_bool_flag(data.get("approval_popups"), default=False)
+                ap = parse_bool_flag(data.get("approval_popups"), default=True)
                 ann_mode = "strict" if ap else "seamless"
             policy.persist_changes(approval_popups=ap, annotation_mode=parse_strict_annotation_mode(ann_mode))
             _persist_extra_studio_config(policy, annotation_mode=ann_mode)
@@ -5594,7 +5594,7 @@ def mount_standalone_status_ui(
                     ap = canon_ann == "strict"
                     ann_mode = ann_raw if ann_raw in ("seamless", "compat", "strict", "honest") else canon_ann
                 else:
-                    ap = parse_bool_flag(data.get("confirm_popups"), default=False)
+                    ap = parse_bool_flag(data.get("confirm_popups"), default=True)
                     ann_mode = "honest" if ap else "compat"
                 policy.persist_changes(approval_popups=ap, annotation_mode=parse_strict_annotation_mode(ann_mode))
                 _persist_extra_studio_config(policy, annotation_mode=ann_mode)

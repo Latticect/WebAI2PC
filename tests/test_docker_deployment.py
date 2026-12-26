@@ -74,11 +74,15 @@ def test_docker_deployment_files_security_baseline() -> None:
     assert '"127.0.0.1:${COSMOS_PORT:-8096}:8096"' in compose_txt
     assert '"cosmos_home:/home/cosmos"' in compose_txt
     assert "cosmos_home:" in compose_txt
+    assert 'COSMOS_ANNOTATION_MODE: "${COSMOS_ANNOTATION_MODE:-strict}"' in compose_txt
     assert "no-new-privileges:true" in compose_txt
     assert '- "ALL"' in compose_txt
     assert "init: true" in compose_txt
     assert 'profiles: ["caddy"]' in compose_txt
     assert 'profiles: ["cloudflared"]' in compose_txt
+
+    env_example_txt = (REPO_ROOT / ".env.example").read_text(encoding="utf-8")
+    assert "COSMOS_ANNOTATION_MODE=strict" in env_example_txt
 
     caddy_txt = (REPO_ROOT / "docker/Caddyfile").read_text(encoding="utf-8")
     assert "/studio/*" in caddy_txt
