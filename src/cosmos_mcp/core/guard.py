@@ -224,6 +224,7 @@ _PROTECTED_GUARD_NAMES = (
     "custom_profiles.json",
     "kill_signal.json",
     "bg_jobs.json",
+    "mcp_servers.json",
 )
 _STATE_SENSITIVE_TOKEN_RE = re.compile(
     r"(?i)^(?:auth\.json|owner_password\.txt|connection(?:_[a-z0-9_.-]+)?\.txt|.*connection_info.*\.txt|latest_consent_pair_code.*\.txt|oauth(?:_[a-z0-9_.-]+)?\.sqlite3(?:-wal|-shm)?|\.(?:human_ui_secret|peer_hmac_secret))$"

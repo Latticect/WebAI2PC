@@ -667,7 +667,7 @@ def get_status(
         else (getattr(eff_pol_obj, "enabled_packs", None) if eff_pol_obj is not None and not isinstance(eff_pol_obj, dict) else None)
     )
     eff_enabled_packs = [str(x) for x in raw_packs] if raw_packs is not None else []
-    available_packs = ["browser", "desktop"]
+    available_packs = ["browser", "desktop", "mcp_hub"]
     mm_caps = get_multimodal_capabilities()
 
     clean_inspect = str(inspect or "").strip()

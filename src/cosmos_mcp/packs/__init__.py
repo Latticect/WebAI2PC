@@ -1,4 +1,4 @@
-"""Opt-in peripheral capability packs (`browser`, `desktop` / `cua`)."""
+"""Opt-in peripheral capability packs (`browser`, `desktop` / `cua`, `mcp_hub`)."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -40,6 +40,12 @@ from .desktop import (
     save_optional_capture,
     snapshot_l0_desktop_state,
 )
+from .mcp_hub import (
+    MCP_HUB_ACTIONS,
+    MCP_HUB_INPUT_SCHEMA,
+    McpHubPackPlugin,
+    close_all_mcp_hub_sessions,
+)
 
 
 def build_default_device_packs(
@@ -68,10 +74,18 @@ def build_default_device_packs(
         state_root=state_root,
         prefix=prefix,
     )
+    mcp_hub_plugin = McpHubPackPlugin(
+        guard=guard,
+        proc_manager=proc_manager,
+        policy=policy,
+        state_root=state_root,
+        prefix=prefix,
+    )
     return {
         "browser": browser_plugin,
         "desktop": desktop_plugin,
         "cua": desktop_plugin,
+        "mcp_hub": mcp_hub_plugin,
     }
 
 
@@ -83,6 +97,10 @@ __all__ = [
     "CUA_WINDOW_ACTIONS",
     "CUA_WINDOW_INPUT_SCHEMA",
     "CuaWindowPackPlugin",
+    "MCP_HUB_ACTIONS",
+    "MCP_HUB_INPUT_SCHEMA",
+    "McpHubPackPlugin",
     "build_default_device_packs",
     "close_all_browser_sessions",
+    "close_all_mcp_hub_sessions",
 ]

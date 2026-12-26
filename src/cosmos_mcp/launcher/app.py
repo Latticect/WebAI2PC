@@ -1367,6 +1367,16 @@ def _mount_l1_capabilities(
                     prefix=policy.eff_prefix,
                 )
             )
+        if hasattr(dp_mod, "McpHubPackPlugin"):
+            pack_plugins.append(
+                dp_mod.McpHubPackPlugin(
+                    guard=guard,
+                    proc_manager=proc_mgr,
+                    policy=policy,
+                    state_root=policy.state_root,
+                    prefix=policy.eff_prefix,
+                )
+            )
     seen_pack_ids: set[str] = set()
     for pk in pack_plugins:
         pid_key = str(getattr(pk, "pack_id", id(pk)))

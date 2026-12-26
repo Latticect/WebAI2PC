@@ -2805,6 +2805,7 @@ _TOOL_TITLE_ZH_MAP: Dict[str, str] = {
     "manage_files": "修改撤回与安全回收箱",
     "browser_use": "受管浏览器操作",
     "cua_window": "桌面窗口操控",
+    "mcp_hub": "外部 MCP 聚合",
     "workspace_memory": "工作区共享备忘录",
     "skill_hub": "本地与在线技能检索",
     "skill_manage": "技能创建安装与管理",
@@ -4757,7 +4758,7 @@ async def handle_local_admin_permissions(
             parsed_pk = parse_pack_spec(raw_pk, strict=True)
             policy.persist_changes(enabled_packs=parsed_pk)
             _shutdown_disabled_packs(dispatcher, prev_packs, policy.enabled_packs, policy.eff_prefix)
-            _pk_zh = {"browser": "受管浏览器包", "cua": "桌面窗口操控包"}
+            _pk_zh = {"browser": "受管浏览器包", "cua": "桌面窗口操控包", "mcp_hub": "外部 MCP 聚合包"}
             _pk_names = [_pk_zh.get(x, x) for x in policy.enabled_packs]
             notice = f"已更新扩展能力包：{'、'.join(_pk_names) if _pk_names else '全部关闭'}"
         elif action == "set_keep_awake":

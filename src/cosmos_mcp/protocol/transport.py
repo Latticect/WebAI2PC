@@ -312,7 +312,7 @@ _AT_CONNECTOR_OUT_RE = re.compile(
     re.IGNORECASE,
 )
 
-UNTRUSTED_EXTERNAL_TOOLS: Set[str] = {"web_research", "browser_use"}
+UNTRUSTED_EXTERNAL_TOOLS: Set[str] = {"web_research", "browser_use", "mcp_hub"}
 
 
 def is_untrusted_external_tool(tool_name: str) -> bool:

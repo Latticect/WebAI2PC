@@ -2252,6 +2252,7 @@ ALL_CORE_BASE_TOOLS: FrozenSet[str] = frozenset(
         "browser_use",
         "cua_window",
         "desktop_window",
+        "mcp_hub",
     }
 )
 

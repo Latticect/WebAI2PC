@@ -548,6 +548,7 @@ KNOWN_MOUNTABLE_BASE_TOOLS: Tuple[str, ...] = (
     "cua_act",
     "cua_record",
     "gui_action",
+    "mcp_hub",
 )
 
 
