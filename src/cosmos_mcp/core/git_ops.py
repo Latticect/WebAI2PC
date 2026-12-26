@@ -50,6 +50,7 @@ DEFAULT_GIT_TIMEOUT_RW = 60.0
 _PROTECTED_BRANCH_EXACT = frozenset({"main", "master", "prod", "production"})
 _PROTECTED_BRANCH_PREFIXES: Tuple[str, ...] = ("release/",)
 _STASH_REF_RE = re.compile(r"^stash@\{\d+\}$")
+_REMOTE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
 def _default_guard(guard: Optional[WorkspaceGuard]) -> WorkspaceGuard:
@@ -79,6 +80,73 @@ def _validate_git_token(val: Any, field_name: str, *, allow_empty: bool = False)
     if s.startswith("-"):
         return "", f"`{field_name}` cannot start with '-' (option injection blocked)."
     return s, None
+
+
+def _validate_remote_name(val: Any, *, allow_empty: bool = False) -> Tuple[str, Optional[str]]:
+    s, err = _validate_git_token(val, "remote", allow_empty=allow_empty)
+    if err or not s:
+        return s, err
+    if not _REMOTE_NAME_RE.fullmatch(s):
+        return "", (
+            f"Invalid `remote` name `{s}`: only alphanumeric, '.', '_', and '-' characters are permitted "
+            "(protocol/URL injection blocked)."
+        )
+    return s, None
+
+
+def _validate_push_branch(val: Any) -> Tuple[str, Optional[Dict[str, Any]]]:
+    s, err = _validate_git_token(val, "branch")
+    if err:
+        return "", {"error_code": "INVALID_PARAMETER", "error": err}
+    if any(ch.isspace() for ch in s):
+        return "", {"error_code": "INVALID_PARAMETER", "error": f"Invalid `branch` name `{s}`: whitespace is not allowed."}
+    if s.startswith("+"):
+        return "", {
+            "blocked_by_guardrail": True,
+            "error_code": "ERR_GIT_FORCE_PUSH_BLOCKED",
+            "error": "Force-push refspec (`+...`) is prohibited.",
+        }
+    if ":" in s:
+        return "", {
+            "blocked_by_guardrail": True,
+            "error_code": "ERR_GIT_REFSPEC_BLOCKED",
+            "error": "Refspec mapping or remote deletion (`src:dst` / `:branch`) is prohibited in `push`; pass a single branch name.",
+        }
+    return s, None
+
+
+def _validate_repo_relative_paths(
+    paths: Sequence[str],
+    repo_root: Path,
+    guard: WorkspaceGuard,
+    *,
+    write_mode: bool,
+    action: str,
+) -> Optional[Dict[str, Any]]:
+    mode_lbl = "write" if write_mode else "read"
+    for rel_p in paths:
+        cand_p = Path(rel_p)
+        resolved_p = canonical_realpath(cand_p if cand_p.is_absolute() else (repo_root / cand_p))
+        if not _path_under_roots(resolved_p, [repo_root]):
+            return {
+                "ok": False,
+                "action": action,
+                "repo_root": str(repo_root),
+                "blocked_by_guardrail": True,
+                "error_code": "ERR_PATH_BLOCKED",
+                "error": f"Path `{rel_p}` escapes Git repository root `{repo_root}`.",
+            }
+        p_err = guard.check_path_access(resolved_p, mode=mode_lbl, tool_name="git_ops")
+        if p_err:
+            return {
+                "ok": False,
+                "action": action,
+                "repo_root": str(repo_root),
+                "blocked_by_guardrail": True,
+                "error_code": "ERR_PATH_BLOCKED",
+                "error": f"Path `{rel_p}` blocked by guardrail: {p_err}",
+            }
+    return None
 
 
 def _coerce_paths(raw: Any) -> Tuple[List[str], Optional[str]]:
@@ -151,7 +219,9 @@ def _run_git_raw(
     timeout_seconds: float,
     input_bytes: Optional[bytes] = None,
 ) -> Tuple[int, str, str, bool]:
-    prefix: List[str] = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath="] if readonly else []
+    prefix: List[str] = ["-c", "core.quotePath=false"]
+    if readonly:
+        prefix.extend(["-c", "core.fsmonitor=false", "-c", "core.hooksPath="])
     argv = [git_exe, *prefix, "-C", str(repo_dir), *args]
     run_kw: Dict[str, Any] = {
         "capture_output": True,
@@ -478,6 +548,12 @@ def run_git_ops(
     clean_paths, paths_err = _coerce_paths(paths)
     if paths_err:
         return {"ok": False, "action": act, "repo_root": str(repo_root), "error_code": "INVALID_PARAMETER", "error": paths_err}
+    if clean_paths and act in ("diff", "diff_stat", "log", "add", "stash"):
+        p_blk = _validate_repo_relative_paths(
+            clean_paths, repo_root, g, write_mode=is_write, action=act
+        )
+        if p_blk is not None:
+            return p_blk
 
     if act == "status":
         rc, out_s, err_s, timed_out = _run_git_raw(
@@ -655,21 +731,29 @@ def run_git_ops(
                 "error": "Provide explicit `paths` or set `all=True` when action='add'.",
             }
         if clean_paths:
-            for rel_p in clean_paths:
-                cand_p = Path(rel_p)
-                resolved_p = canonical_realpath(cand_p if cand_p.is_absolute() else (repo_root / cand_p))
-                p_err = g.check_path_access(resolved_p, mode="write", tool_name="git_ops")
-                if p_err:
-                    return {
-                        "ok": False,
-                        "action": "add",
-                        "repo_root": str(repo_root),
-                        "blocked_by_guardrail": True,
-                        "error_code": "ERR_PATH_BLOCKED",
-                        "error": f"Cannot stage `{rel_p}`: {p_err}",
-                    }
             add_args = ["add", "--", *clean_paths]
         else:
+            rc_p, out_p, _err_p, _to_p = _run_git_raw(
+                git_exe, repo_root, ["status", "--porcelain=v2", "-uall"], readonly=True, timeout_seconds=eff_timeout
+            )
+            if rc_p == 0 and out_p:
+                parsed_p = _parse_porcelain_v2_status(out_p)
+                cand_all: List[str] = []
+                for k_lst in ("modified", "deleted", "untracked", "conflicts", "staged"):
+                    for p_it in parsed_p.get(k_lst) or []:
+                        if p_it not in cand_all:
+                            cand_all.append(p_it)
+                for ren in parsed_p.get("renamed") or []:
+                    for rk in ("path", "orig_path"):
+                        rv = ren.get(rk) or ""
+                        if rv and rv not in cand_all:
+                            cand_all.append(rv)
+                if cand_all:
+                    all_blk = _validate_repo_relative_paths(
+                        cand_all, repo_root, g, write_mode=True, action="add"
+                    )
+                    if all_blk is not None:
+                        return all_blk
             add_args = ["add", "-A"]
         rc, out_s, err_s, timed_out = _run_git_raw(
             git_exe, repo_root, add_args, readonly=False, timeout_seconds=eff_timeout
@@ -764,20 +848,22 @@ def run_git_ops(
         }
 
     if act == "push":
-        eff_remote, err_rem = _validate_git_token(remote or "origin", "remote")
+        eff_remote, err_rem = _validate_remote_name(remote or "origin")
         if err_rem:
             return {"ok": False, "action": "push", "repo_root": str(repo_root), "error_code": "INVALID_PARAMETER", "error": err_rem}
         cur_branch = _get_current_branch(git_exe, repo_root)
         eff_branch_raw = branch if str(branch or "").strip() else cur_branch
-        eff_branch, err_br = _validate_git_token(eff_branch_raw, "branch")
-        if err_br:
+        if not eff_branch_raw:
             return {
                 "ok": False,
                 "action": "push",
                 "repo_root": str(repo_root),
                 "error_code": "INVALID_PARAMETER",
-                "error": "HEAD is detached; pass an explicit `branch` to push." if not eff_branch_raw else err_br,
+                "error": "HEAD is detached; pass an explicit `branch` to push.",
             }
+        eff_branch, br_err_d = _validate_push_branch(eff_branch_raw)
+        if br_err_d is not None:
+            return {"ok": False, "action": "push", "repo_root": str(repo_root), **br_err_d}
         if force:
             return {
                 "ok": False,
@@ -843,7 +929,7 @@ def run_git_ops(
         }
 
     if act == "pull":
-        eff_remote, err_rem = _validate_git_token(remote, "remote", allow_empty=True)
+        eff_remote, err_rem = _validate_remote_name(remote, allow_empty=True)
         if err_rem:
             return {"ok": False, "action": "pull", "repo_root": str(repo_root), "error_code": "INVALID_PARAMETER", "error": err_rem}
         eff_branch, err_br = _validate_git_token(branch, "branch", allow_empty=True)

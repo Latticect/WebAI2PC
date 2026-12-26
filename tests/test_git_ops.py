@@ -361,3 +361,43 @@ def test_git_ops_security_guardrails_protected_branches_force_destructive_and_in
             )
         )
         assert blk_rw["ok"] is False and blk_rw.get("error_code") == ERR_SESSION_SHELL_DISABLED
+
+    # Refspec bypass blocked (`HEAD:main`, `:main`, `+feat/demo:feat/demo`)
+    for refspec_bad in ("HEAD:main", ":main"):
+        rs_r = git_core_ops.run_git_ops(action="push", cwd=repo, branch=refspec_bad, guard=guard)
+        assert rs_r["ok"] is False and rs_r.get("blocked_by_guardrail") is True
+        assert rs_r["error_code"] == "ERR_GIT_REFSPEC_BLOCKED"
+    rs_plus = git_core_ops.run_git_ops(action="push", cwd=repo, branch="+feat/demo:feat/demo", guard=guard)
+    assert rs_plus["ok"] is False and rs_plus.get("blocked_by_guardrail") is True
+    assert rs_plus["error_code"] == "ERR_GIT_FORCE_PUSH_BLOCKED"
+
+    # Remote protocol/URL injection blocked
+    rem_ext = git_core_ops.run_git_ops(action="push", cwd=repo, remote="ext::sh -c id", branch="feat/demo", guard=guard)
+    assert rem_ext["ok"] is False and rem_ext["error_code"] == "INVALID_PARAMETER"
+    rem_url = git_core_ops.run_git_ops(action="pull", cwd=repo, remote="https://evil.example/repo.git", guard=guard)
+    assert rem_url["ok"] is False and rem_url["error_code"] == "INVALID_PARAMETER"
+
+    # Path traversal blocked across read/write actions
+    trav = git_core_ops.run_git_ops(action="diff", cwd=repo, paths=["../outside.txt"], guard=guard)
+    assert trav["ok"] is False and trav.get("blocked_by_guardrail") is True
+
+    # CJK / non-ASCII filename handled cleanly without octal escaping
+    cjk_name = "中文文件.txt"
+    (repo / cjk_name).write_text("你好\n", encoding="utf-8")
+    st_cjk = git_core_ops.run_git_ops(action="status", cwd=repo, guard=guard)
+    assert st_cjk["ok"] is True and cjk_name in st_cjk["untracked"]
+    add_cjk = git_core_ops.run_git_ops(action="add", cwd=repo, paths=[cjk_name], guard=guard)
+    assert add_cjk["ok"] is True and cjk_name in add_cjk["staged"]
+    ds_cjk = git_core_ops.run_git_ops(action="diff_stat", cwd=repo, staged=True, guard=guard)
+    assert ds_cjk["ok"] is True and any(f["path"] == cjk_name for f in ds_cjk["files"])
+
+    # add(all=True) respects protect_dotenv_files guardrail
+    env_guard = WorkspaceGuard(
+        workspace_roots=[repo],
+        restrict_to_workspace=True,
+        state_root=tmp_path / "st_env",
+        protect_dotenv_files=True,
+    )
+    (repo / ".env").write_text("SECRET_KEY=dummy\n", encoding="utf-8")
+    add_env = git_core_ops.run_git_ops(action="add", cwd=repo, all=True, guard=env_guard)
+    assert add_env["ok"] is False and add_env.get("blocked_by_guardrail") is True
