@@ -333,7 +333,7 @@ def test_send_input_security_guardrails_and_session_locks(tmp_path: Path) -> Non
         assert st["ok"] is True, st
         jid = st["job_id"]
 
-        # 1) Destructive command blocked inside send_input
+        # 1) Destructive command blocked inside send_input (single-line & multiline)
         blk_destr = exec_ops.bg_command(
             action="send_input",
             job_id=jid,
@@ -343,6 +343,16 @@ def test_send_input_security_guardrails_and_session_locks(tmp_path: Path) -> Non
         )
         assert blk_destr["ok"] is False
         assert blk_destr.get("blocked_by_guardrail") is True
+
+        blk_multi = exec_ops.bg_command(
+            action="send_input",
+            job_id=jid,
+            input="echo ok\nrm -rf /",
+            proc_mgr=pm,
+            guard=guard,
+        )
+        assert blk_multi["ok"] is False
+        assert blk_multi.get("blocked_by_guardrail") is True
 
         # 2) allow_native_shell=False blocks send_input
         with session_confinement_scope(
@@ -378,6 +388,30 @@ def test_send_input_security_guardrails_and_session_locks(tmp_path: Path) -> Non
             assert blk_jail["ok"] is False
             assert blk_jail.get("blocked_by_guardrail") is True
             assert blk_jail.get("error_code") == ERR_SESSION_DIRECTORY_LOCKED
+
+        # 3b) allow_native_shell=False blocks omitting action with command=... at dispatcher layer
+        from cosmos_mcp.core.config import resolve_mixed_tool_effective_action
+        from unittest.mock import patch as _mock_patch
+
+        assert resolve_mixed_tool_effective_action("bg_command", {"command": "echo hi"}) == "start"
+        with _mock_patch(
+            "cosmos_mcp.protocol.dispatcher.compat_get_session_security_profile",
+            return_value={
+                "session_id": "s_noshell_implicit",
+                "lock_mode": "unlocked",
+                "locked_roots": [],
+                "allow_native_shell": False,
+                "max_tier": "inherit",
+            },
+        ):
+            blk_imp, _ = asyncio.run(
+                disp.call_tool_raw(
+                    "pc_bg_command",
+                    {"command": "echo hi", "session_id": "s_noshell_implicit"},
+                )
+            )
+            assert blk_imp["ok"] is False
+            assert blk_imp.get("error_code") == ERR_SESSION_SHELL_DISABLED
 
         # 4) /mcp/readonly blocks send_input via dispatcher
         ro_res, _ro_err = asyncio.run(
@@ -475,3 +509,55 @@ def test_interactive_edge_cases_non_interactive_detached_invalid_regex_and_win32
     finally:
         _cleanup_job(pm, non_i_jid)
         _cleanup_job(pm, i_jid)
+
+
+def test_interactive_zero_wait_and_windows_safe_interrupt(tmp_path: Path) -> None:
+    ws_dir = tmp_path / "ws"
+    ws_dir.mkdir()
+    guard = WorkspaceGuard(workspace_roots=[ws_dir], restrict_to_workspace=True, state_root=tmp_path / "state")
+    pm = ProcessManager(guard=guard, state_root=tmp_path / "state")
+
+    jid = ""
+    try:
+        st = exec_ops.bg_command(
+            action="start",
+            command=f'"{sys.executable}" -u -i',
+            cwd=ws_dir,
+            interactive=True,
+            wait_for_pattern=">>>",
+            wait_seconds=5.0,
+            proc_mgr=pm,
+            guard=guard,
+        )
+        assert st["ok"] is True, st
+        jid = st["job_id"]
+
+        # wait_seconds=-1 returns immediately without hitting the default 1s wait
+        t0 = time.monotonic()
+        r_now = exec_ops.bg_command(
+            action="send_input",
+            job_id=jid,
+            input="import time; time.sleep(0.2); print('ASYNC_DONE')",
+            wait_seconds=-1,
+            proc_mgr=pm,
+            guard=guard,
+        )
+        assert r_now["ok"] is True, r_now
+        assert (time.monotonic() - t0) < 0.6
+        assert r_now["waited_seconds"] <= 0.15
+
+        # interrupt=True on Windows pipe mode must NOT kill self/console and reports safely
+        r_int = exec_ops.bg_command(
+            action="send_input",
+            job_id=jid,
+            interrupt=True,
+            wait_seconds=-1,
+            proc_mgr=pm,
+            guard=guard,
+        )
+        assert r_int["ok"] is True, r_int
+        if sys.platform == "win32":
+            assert r_int["interrupted"] is False
+            assert r_int.get("interrupt_note")
+    finally:
+        _cleanup_job(pm, jid)

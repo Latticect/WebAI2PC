@@ -2669,15 +2669,20 @@ class ProcessManager:
     def _close_live_bg_io(self, jid: str) -> None:
         with self._bg_lock:
             live = self._live_bg_handles.get(jid)
-            if not live:
-                return
+        if not live:
+            return
+        pty_stop = live.get("pty_stop")
+        if pty_stop is not None:
+            pty_stop.set()
+        pty_thr = live.get("pty_thread")
+        if pty_thr is not None and pty_thr.is_alive() and pty_thr is not threading.current_thread():
+            pty_thr.join(timeout=0.3)
+        io_lock = live.get("io_lock") or contextlib.nullcontext()
+        with io_lock:
             proc = live.get("proc")
             if proc is not None and getattr(proc, "stdin", None) is not None:
                 with contextlib.suppress(OSError, ValueError):
                     proc.stdin.close()
-            pty_stop = live.get("pty_stop")
-            if pty_stop is not None:
-                pty_stop.set()
             pty_fd = live.pop("pty_master_fd", None)
             if isinstance(pty_fd, int) and pty_fd >= 0:
                 with contextlib.suppress(OSError):
@@ -2858,8 +2863,9 @@ class ProcessManager:
                             rec["ended_at"] = now
                         dirty = True
 
+            should_close_io = False
             if rec.get("exit_code") is not None:
-                self._close_live_bg_io(jid)
+                should_close_io = True
                 _merge_stderr_into_bg_log(rec.get("log_path"), rec.get("err_log_path"))
                 in_p_s = str(rec.get("in_path") or "").strip()
                 if in_p_s:
@@ -2868,7 +2874,10 @@ class ProcessManager:
 
             if dirty:
                 self._save_persisted_ledger()
-            return dict(rec)
+            out_rec = dict(rec)
+        if should_close_io:
+            self._close_live_bg_io(jid)
+        return out_rec
 
     def _reap_and_count_running(self) -> int:
         with self._bg_lock:
@@ -3773,6 +3782,7 @@ class ProcessManager:
                     "interactive_mode": "pty",
                     "pty_master_fd": master_fd,
                     "pty_stop": pty_stop,
+                    "pty_thread": pty_thr,
                     "io_lock": threading.Lock(),
                 }
             elif is_interactive:
@@ -4097,9 +4107,11 @@ class ProcessManager:
             bytes_written = 0
             interrupted_flag = False
             interrupt_note = ""
+            eof_marked = False
 
             with io_lock:
                 if interrupt:
+                    pid_t = int(rec.get("pid") or 0)
                     if io_mode == "pty":
                         m_fd = live.get("pty_master_fd")
                         if isinstance(m_fd, int) and m_fd >= 0:
@@ -4109,15 +4121,13 @@ class ProcessManager:
                             except OSError as exc:
                                 interrupt_note = f"PTY interrupt write failed: {exc}"
                     elif sys.platform == "win32":
-                        try:
-                            os.kill(int(rec.get("pid") or 0), getattr(signal, "CTRL_BREAK_EVENT", signal.SIGTERM))
-                            interrupted_flag = True
-                        except OSError as exc:
-                            interrupted_flag = False
-                            interrupt_note = f"Windows CTRL_BREAK_EVENT failed: {exc}"
-                    else:
+                        interrupted_flag = False
+                        interrupt_note = (
+                            "Windows windowless pipe mode does not support console SIGINT/CTRL_BREAK_EVENT; "
+                            "send an exit command, eof=True, or use action='kill'."
+                        )
+                    elif pid_t > 0 and pid_t != os.getpid():
                         pgid_t = rec.get("pgid")
-                        pid_t = int(rec.get("pid") or 0)
                         try:
                             if pgid_t and int(pgid_t) > 1 and int(pgid_t) != os.getpgid(0):
                                 os.killpg(int(pgid_t), signal.SIGINT)
@@ -4126,6 +4136,9 @@ class ProcessManager:
                             interrupted_flag = True
                         except OSError as exc:
                             interrupt_note = f"SIGINT failed: {exc}"
+                    else:
+                        interrupted_flag = False
+                        interrupt_note = f"Refused to send SIGINT to invalid pid={pid_t}."
 
                 if in_str != "":
                     if rec.get("stdin_closed"):
@@ -4196,11 +4209,14 @@ class ProcessManager:
                         if stdin_pipe is not None:
                             with contextlib.suppress(OSError, ValueError):
                                 stdin_pipe.close()
-                    with self._bg_lock:
-                        stored_eof = self._persisted_jobs.get(jid)
-                        if stored_eof is not None:
-                            stored_eof["stdin_closed"] = True
-                            self._save_persisted_ledger()
+                    eof_marked = True
+
+            if eof_marked:
+                with self._bg_lock:
+                    stored_eof = self._persisted_jobs.get(jid)
+                    if stored_eof is not None:
+                        stored_eof["stdin_closed"] = True
+                        self._save_persisted_ledger()
 
             raw_wait = float(wait_seconds or 0.0)
             if raw_wait < 0.0:

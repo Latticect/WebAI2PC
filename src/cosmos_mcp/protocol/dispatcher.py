@@ -26,6 +26,7 @@ from cosmos_mcp.core.config import (
     normalize_prefix,
     normalize_tier,
     normalize_toolset_profile,
+    resolve_mixed_tool_effective_action,
 )
 from cosmos_mcp.core.contracts import (
     AuditCallback,
@@ -2617,7 +2618,11 @@ class KernelDispatcher:
                 )
                 return ro_sess_err, True
 
-            bg_act_now = str(norm_args.get("action") or "list").strip().lower()
+            bg_act_now = (
+                resolve_mixed_tool_effective_action("bg_command", norm_args)
+                if base_name == "bg_command"
+                else ""
+            )
             if not bool(active_profile.get("allow_native_shell", True)) and (
                 base_name == "run_command" or (base_name == "bg_command" and bg_act_now in ("start", "send_input"))
             ):

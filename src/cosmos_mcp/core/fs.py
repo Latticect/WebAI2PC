@@ -2423,7 +2423,9 @@ def write_files_batch(
 
             if fp_c not in committed_paths:
                 committed_paths.append(fp_c)
-            if res_one.get("undo_snapshot") or not pre_state[fp_c][0]:
+            if res_one.get("undo_snapshot") or (
+                not res_one.get("existed_before", True) and not res_one.get("snapshot_skipped", False)
+            ):
                 undo_push_counts[fp_c] = undo_push_counts.get(fp_c, 0) + 1
             rec = dict(res_one)
             rec["index"] = idx

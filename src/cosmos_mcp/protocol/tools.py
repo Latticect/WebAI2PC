@@ -1261,21 +1261,45 @@ def build_core_tools(
             if rollback_on_fail:
                 touched_paths: List[str] = []
                 trashed_ids: List[str] = []
+                added_paths: set[str] = set()
                 if isinstance(out_v.get("changes"), list):
                     for ch_item in out_v["changes"]:
                         if isinstance(ch_item, dict):
-                            if str(ch_item.get("operation") or "").lower() == "delete" and ch_item.get("trash_id"):
+                            op_low = str(ch_item.get("operation") or "").lower()
+                            if op_low == "delete" and ch_item.get("trash_id"):
                                 trashed_ids.append(str(ch_item["trash_id"]))
                             else:
                                 cp = str(ch_item.get("path") or "").strip()
                                 if cp and cp not in touched_paths:
                                     touched_paths.append(cp)
+                                if cp and op_low in ("add", "create"):
+                                    added_paths.add(cp)
                 if isinstance(out_v.get("results"), list):
                     for r_item in out_v["results"]:
                         if isinstance(r_item, dict) and r_item.get("path"):
                             rp = str(r_item["path"]).strip()
                             if rp and rp not in touched_paths:
                                 touched_paths.append(rp)
+                if isinstance(out_v.get("files_modified"), list):
+                    for mp in out_v["files_modified"]:
+                        mp_s = str(mp or "").strip()
+                        if mp_s and mp_s not in touched_paths:
+                            touched_paths.append(mp_s)
+                if isinstance(out_v.get("files_created"), list):
+                    for cp_new in out_v["files_created"]:
+                        cp_ns = str(cp_new or "").strip()
+                        if cp_ns and cp_ns not in touched_paths:
+                            touched_paths.append(cp_ns)
+                        if cp_ns:
+                            added_paths.add(cp_ns)
+                if isinstance(out_v.get("trashed_items"), list):
+                    for ti in out_v["trashed_items"]:
+                        if isinstance(ti, dict) and ti.get("trash_id"):
+                            tid_s = str(ti["trash_id"])
+                            if tid_s not in trashed_ids:
+                                trashed_ids.append(tid_s)
+                        elif isinstance(ti, str) and ti.strip() and ti.strip() not in trashed_ids:
+                            trashed_ids.append(ti.strip())
                 if not touched_paths and out_v.get("path"):
                     touched_paths.append(str(out_v["path"]).strip())
 
@@ -1285,6 +1309,14 @@ def build_core_tools(
                     u_res = await asyncio.to_thread(file_ops.undo_edit, path=tp, action="undo", guard=g)
                     if isinstance(u_res, dict) and u_res.get("ok"):
                         rolled_back.append(tp)
+                    elif tp in added_paths:
+                        tp_obj = Path(tp)
+                        try:
+                            if tp_obj.exists() or tp_obj.is_symlink():
+                                tp_obj.unlink(missing_ok=True)
+                            rolled_back.append(tp)
+                        except OSError as exc_rm:
+                            rb_errors.append(f"{tp}: unlink failed ({exc_rm})")
                     else:
                         rb_errors.append(f"{tp}: {(u_res or {}).get('error', 'undo failed')}")
                 for tid in reversed(trashed_ids):

@@ -505,13 +505,18 @@ def bg_command(
     else:
         work_dir = pm.resolve_effective_cwd("")
 
+    eff_wait_seconds = (
+        float(wait_seconds or 0.0)
+        if eff_act == "send_input"
+        else max(0.0, float(wait_seconds or 0.0))
+    )
     raw_res = pm.manage_bg_command(
         action=eff_act,
         command=command,
         cwd=work_dir,
         job_id=job_id,
         tail_lines=int(tail_lines or 80),
-        wait_seconds=max(0.0, float(wait_seconds or 0.0)),
+        wait_seconds=eff_wait_seconds,
         max_ttl_seconds=eff_ttl,
         python_path=python_path,
         job_ids=job_ids,

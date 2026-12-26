@@ -390,6 +390,31 @@ def test_edit_file_verify_command_pass_fail_rollback_and_l2_gate(tmp_path: Path)
     assert l2_res.get("error_code") == "ERR_TIER_DENIED"
     assert mod_a.read_text(encoding="utf-8") == "X = 11\n"
 
+    # 5) patch_text Add File rolls back newly created file when verify_command fails
+    policy.apply_direct(tier_key="L3")
+    added_file = ws_dir / "added_on_patch.py"
+    patch_res, _ = asyncio.run(
+        dispatcher.call_tool_raw(
+            "pc_edit_file",
+            {
+                "patch_text": (
+                    "*** Begin Patch\n"
+                    f"*** Add File: {added_file.name}\n"
+                    "+VALUE = 999\n"
+                    "*** End Patch\n"
+                ),
+                "verify_command": _py_cmd("import sys; sys.exit(3)"),
+                "verify_cwd": str(ws_dir),
+                "rollback_on_fail": True,
+                "caller": "editor_1",
+            },
+        )
+    )
+    assert patch_res["ok"] is False
+    assert patch_res["verify_passed"] is False
+    assert patch_res["rolled_back_on_verify_fail"] is True
+    assert not added_file.exists()
+
 
 def test_run_command_batch_parallel_sequential_and_fail_fast(tmp_path: Path) -> None:
     ws_dir = tmp_path / "ws"
