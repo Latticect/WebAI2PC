@@ -1330,6 +1330,34 @@ class OAuthSQLiteStore:
                     )
         return json.loads(row[0]) if row and float(row[1]) > now else None
 
+    def list_pending_consents(self) -> List[Tuple[str, Dict[str, Any], float]]:
+        """Return active unconsumed OAuth `consent` records as `(ticket, payload, expiry)`."""
+        if not self.path.is_file():
+            return []
+        now = time.time()
+        out: List[Tuple[str, Dict[str, Any], float]] = []
+        conn: Optional[sqlite3.Connection] = None
+        try:
+            conn = self.connect(readonly=True)
+            rows = conn.execute(
+                "SELECT key, value, expiry FROM records WHERE kind='consent' AND expiry > ? ORDER BY expiry DESC",
+                (now,),
+            ).fetchall()
+            for r_key, r_val, r_exp in rows:
+                try:
+                    payload = json.loads(r_val)
+                    if isinstance(payload, dict):
+                        out.append((str(r_key), payload, float(r_exp)))
+                except Exception:
+                    continue
+        except sqlite3.OperationalError:
+            return []
+        finally:
+            if conn is not None:
+                with contextlib.suppress(Exception):
+                    conn.close()
+        return out
+
     GLOBAL_AUTH_SHIELD_BUCKET = "__global_credential_shield__"
 
     @staticmethod
@@ -2999,6 +3027,83 @@ class OAuthProvider:
     def authenticate_owner(self, password: str) -> bool:
         return verify_owner_password(password, self.password_hash, self.salt)
 
+    @staticmethod
+    def _consent_ticket_ref(ticket: str) -> str:
+        return hashlib.sha256(str(ticket or "").encode("utf-8")).hexdigest()[:24]
+
+    async def get_pending_consents_for_studio(self) -> List[Dict[str, Any]]:
+        """Return safe summaries of pending OAuth consent requests (no raw `ticket` or `csrf`)."""
+        items: List[Dict[str, Any]] = []
+        for raw_ticket, rec, exp_ts in self.store.list_pending_consents():
+            if rec.get("studio_decision") in ("approved", "denied"):
+                continue
+            cid = str(rec.get("client_id") or "")
+            client_name = "AI 客户端"
+            if cid:
+                with contextlib.suppress(Exception):
+                    cli = await self.get_client(cid)
+                    if cli and cli.client_name:
+                        client_name = str(cli.client_name)
+            params = rec.get("params") if isinstance(rec.get("params"), dict) else {}
+            redir_uri = str(params.get("redirect_uri") or "")
+            redir_host = ""
+            if redir_uri:
+                with contextlib.suppress(Exception):
+                    redir_host = (urlsplit(redir_uri).hostname or "").strip().lower()
+            items.append(
+                {
+                    "ticket_ref": self._consent_ticket_ref(raw_ticket),
+                    "client_name": client_name,
+                    "redirect_host": redir_host or "未知域名",
+                    "pair_code": str(rec.get("pair_code") or derive_consent_pair_code(raw_ticket)),
+                    "scopes": list(params.get("scopes") or ()),
+                    "expires_at": float(exp_ts),
+                    "is_readonly_resource": is_readonly_resource_url(str(rec.get("effective_resource") or "")),
+                    "selected_scope": str(rec.get("selected_scope") or "default"),
+                    "selected_ttl": str(rec.get("selected_ttl") or "30d"),
+                }
+            )
+        return items
+
+    def decide_pending_consent_from_studio(
+        self,
+        ticket_ref: str,
+        decision: str,
+        *,
+        grant_scope: str = "default",
+        session_ttl: str = "30d",
+    ) -> Tuple[bool, str]:
+        """Record a local Studio Allow/Deny decision on a pending `consent` ticket."""
+        ref = str(ticket_ref or "").strip().lower()
+        dec = str(decision or "").strip().lower()
+        if not ref or dec not in ("allow", "approve", "approved", "deny", "denied"):
+            return False, "无效的审批参数。"
+        is_allow = dec in ("allow", "approve", "approved")
+        norm_scope = "readonly" if str(grant_scope or "").strip().lower() == "readonly" else "default"
+        norm_ttl = "2h" if str(session_ttl or "").strip().lower() in ("2h", "7200", "temp", "temporary") else "30d"
+        for raw_ticket, rec, exp_ts in self.store.list_pending_consents():
+            if hmac.compare_digest(self._consent_ticket_ref(raw_ticket), ref):
+                rec["studio_decision"] = "approved" if is_allow else "denied"
+                rec["selected_scope"] = norm_scope
+                rec["selected_ttl"] = norm_ttl
+                self.store.put("consent", raw_ticket, rec, exp_ts)
+                return True, ("已允许连接，授权页面正在自动完成。" if is_allow else "已拒绝本次连接请求。")
+        return False, "该授权请求已过期或已完成。"
+
+    async def consent_status(self, request: Request) -> JSONResponse:
+        """Read-only polling endpoint returning only `pending|approved|denied|expired`."""
+        ticket = str(request.query_params.get("ticket") or "").strip()
+        hdrs = {"Cache-Control": "no-store"}
+        if not ticket:
+            return JSONResponse({"status": "expired"}, status_code=200, headers=hdrs)
+        pending = self.store.get("consent", ticket)
+        if not pending:
+            return JSONResponse({"status": "expired"}, status_code=200, headers=hdrs)
+        dec = str(pending.get("studio_decision") or "").strip().lower()
+        if dec in ("approved", "denied"):
+            return JSONResponse({"status": dec}, status_code=200, headers=hdrs)
+        return JSONResponse({"status": "pending"}, status_code=200, headers=hdrs)
+
     def consent_cookie(self, ticket: str) -> str:
         return "localpc_csrf_" + hashlib.sha256(ticket.encode("utf-8")).hexdigest()[:24]
 
@@ -3657,6 +3762,36 @@ class OAuthProvider:
                     selected_ttl=sel_ttl_str,
                 )
                 return HTMLResponse(page_fb, status_code=200, headers=fb_page_headers)
+
+            # Handle decision recorded via local Studio approval popup (`auth_mode="studio_approval"`)
+            studio_dec = str(pending.get("studio_decision") or "").strip().lower()
+            if raw_auth_mode == "studio_approval" or studio_dec in ("approved", "denied"):
+                if studio_dec == "denied":
+                    self.store.consume("consent", ticket)
+                    self.store.consume("consent_sess", f"consent_sess:{ticket}")
+                    self.store.consume("consent_sess", ticket)
+                    params_sd = AuthorizationParams.model_validate(pending["params"])
+                    deny_iss_sd = str(pending.get("gateway_issuer") or active_gw.issuer)
+                    return RedirectResponse(
+                        construct_redirect_uri(str(params_sd.redirect_uri), error="access_denied", state=params_sd.state, iss=deny_iss_sd),
+                        status_code=302,
+                        headers=headers,
+                    )
+                if studio_dec == "approved":
+                    sd_ro = str(pending.get("selected_scope") or "").strip().lower() == "readonly" or want_readonly
+                    sd_2h = str(pending.get("selected_ttl") or "").strip().lower() in ("2h", "7200", "temp", "temporary") or is_temp_2h
+                    return self._approve_pending_consent(
+                        request,
+                        ticket=ticket,
+                        pending=pending,
+                        want_readonly=sd_ro,
+                        is_temp_2h=sd_2h,
+                        headers=headers,
+                        is_https_req=is_https_req,
+                        form=form,
+                    )
+                if raw_auth_mode == "studio_approval":
+                    return await _rerender_pair_code_prompt("尚未在本地 Studio 弹窗中点击允许，请先在后台确认或输入 20 位备用口令")
 
             # Step 2: Public `POST /consent` `auth_mode="local_bridge"` -> top-level `302` to `http://127.0.0.1:{local_port}/oauth/local-bridge`
             if raw_auth_mode == "local_bridge" and not _ow.is_verified_local_fast_approve() and not has_typed_creds:

@@ -935,6 +935,60 @@
           }
         }
       }
+
+      /* Poll Studio backend popup decision (Allow / Deny) automatically */
+      if (formEl && typeof window.fetch === "function") {
+        var tktEl = formEl.querySelector("input[name='ticket']");
+        var tktVal = tktEl ? String(tktEl.value || "").trim() : "";
+        var actionAttr = String(formEl.getAttribute("action") || "/consent").split("?")[0].replace(/\/+$/, "");
+        var statusUrl = actionAttr + "/status?ticket=" + encodeURIComponent(tktVal);
+        var pollStopped = false;
+        var submitStudioDecision = function (dec) {
+          if (pollStopped || formEl.getAttribute("data-submitting") === "1") return;
+          pollStopped = true;
+          var am = formEl.querySelector("input[name='auth_mode'][data-studio-poll='1']");
+          if (!am) {
+            am = document.createElement("input");
+            am.type = "hidden";
+            am.name = "auth_mode";
+            am.setAttribute("data-studio-poll", "1");
+            formEl.appendChild(am);
+          }
+          am.value = "studio_approval";
+          var dv = formEl.querySelector("input[name='decision'][data-studio-poll='1']");
+          if (!dv) {
+            dv = document.createElement("input");
+            dv.type = "hidden";
+            dv.name = "decision";
+            dv.setAttribute("data-studio-poll", "1");
+            formEl.appendChild(dv);
+          }
+          dv.value = dec === "denied" ? "deny" : "approve";
+          formEl.setAttribute("data-submitting", "1");
+          formEl.submit();
+        };
+        if (tktVal) {
+          var pollTimer = window.setInterval(function () {
+            if (pollStopped || formEl.getAttribute("data-submitting") === "1") {
+              window.clearInterval(pollTimer);
+              return;
+            }
+            window.fetch(statusUrl, { credentials: "same-origin", cache: "no-store" })
+              .then(function (r) { return r && r.ok ? r.json() : null; })
+              .then(function (data) {
+                if (!data || pollStopped) return;
+                if (data.status === "approved" || data.status === "denied") {
+                  window.clearInterval(pollTimer);
+                  submitStudioDecision(data.status);
+                } else if (data.status === "expired") {
+                  pollStopped = true;
+                  window.clearInterval(pollTimer);
+                }
+              })
+              .catch(function () {});
+          }, 2000);
+        }
+      }
     })();
   </script>
 </body>

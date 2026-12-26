@@ -5004,6 +5004,49 @@ def mount_standalone_status_ui(
         st = getattr(app, "state", None)
         return getattr(st, "proc_mgr", None) if st is not None else None
 
+    def _verify_studio_login_password(raw_pw: str, policy: Any, provider: Any) -> bool:
+        """Verify Studio backend login password independently from the 20-char OAuth backup password.
+
+        Priority:
+        1. `COSMOS_STUDIO_PASSWORD` environment variable (strictly rejects the 20-char backup password).
+        2. `<state_root>/secrets/studio_auth.json` (`password_hash` + `salt` verified via `verify_owner_password`).
+        3. Fallback to `provider.authenticate_owner(raw_pw)` when neither is configured.
+        """
+        cand = str(raw_pw or "").strip()
+        if not cand:
+            return False
+        env_pw = str(os.environ.get("COSMOS_STUDIO_PASSWORD") or "").strip()
+        if env_pw:
+            return hmac.compare_digest(cand.encode("utf-8"), env_pw.encode("utf-8"))
+        st_root = getattr(policy, "state_root", None)
+        if st_root is not None:
+            sa_path = Path(st_root) / "secrets" / "studio_auth.json"
+            if sa_path.is_file():
+                try:
+                    doc = json.loads(sa_path.read_text(encoding="utf-8-sig"))
+                    p_hash = str(doc.get("password_hash") or "").strip()
+                    p_salt = str(doc.get("salt") or "").strip()
+                    if p_hash and p_salt:
+                        from cosmos_mcp.protocol.oauth import verify_owner_password as _verify_pw
+                        return bool(_verify_pw(cand, p_hash, p_salt))
+                except Exception:
+                    return False
+        return bool(provider.authenticate_owner(cand)) if provider is not None else False
+
+    def _studio_has_separate_password(policy: Any) -> bool:
+        if str(os.environ.get("COSMOS_STUDIO_PASSWORD") or "").strip():
+            return True
+        st_root = getattr(policy, "state_root", None)
+        if st_root is not None:
+            sa_path = Path(st_root) / "secrets" / "studio_auth.json"
+            if sa_path.is_file():
+                try:
+                    doc = json.loads(sa_path.read_text(encoding="utf-8-sig"))
+                    return bool(str(doc.get("password_hash") or "").strip() and str(doc.get("salt") or "").strip())
+                except Exception:
+                    return False
+        return False
+
     def _check_studio_auth(
         request: Request,
         data: Dict[str, Any],
@@ -5117,7 +5160,7 @@ def mount_standalone_status_ui(
                     status_code=429,
                     headers={"Cache-Control": "no-store"},
                 ), False
-            pw_ok = provider.authenticate_owner(raw_pw)
+            pw_ok = _verify_studio_login_password(raw_pw, policy, provider)
         finally:
             _STUDIO_AUTH_SCRYPT_SEMAPHORE.release()
 
@@ -7699,6 +7742,52 @@ def mount_standalone_status_ui(
         diff_doc = _build_studio_snapshot_diff(policy, raw_p)
         return _json_with_optional_cookie(diff_doc, request, minted, status_code=200 if diff_doc.get("ok") else 400)
 
+    async def studio_consent_decision_ep(request: Request) -> Response:
+        is_lb = is_strict_direct_loopback(request, port)
+        cookie_ok = session_mgr.verify_token(request.cookies.get(STUDIO_SESSION_COOKIE, ""), provider)
+        if not is_lb and not cookie_ok:
+            return JSONResponse(
+                {"ok": False, "locked": True, "error": "请先解锁管理会话。"},
+                status_code=403,
+                headers={"Cache-Control": "no-store"},
+            )
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        csrf_hdr = str(
+            body.get("csrf")
+            or request.headers.get("x-studio-csrf")
+            or request.headers.get("x-localpc-csrf")
+            or ""
+        ).strip()
+        if not (csrf_hdr and hmac.compare_digest(csrf_hdr, local_admin_csrf)):
+            return JSONResponse(
+                {"ok": False, "error": "安全校验失败：缺少有效的本机 CSRF 令牌。"},
+                status_code=403,
+                headers={"Cache-Control": "no-store"},
+            )
+        if provider is None or not hasattr(provider, "decide_pending_consent_from_studio"):
+            return JSONResponse(
+                {"ok": False, "error": "当前实例不支持弹窗审批。"},
+                status_code=503,
+                headers={"Cache-Control": "no-store"},
+            )
+        ok_dec, msg_dec = provider.decide_pending_consent_from_studio(
+            str(body.get("ticket_ref") or ""),
+            str(body.get("decision") or ""),
+            grant_scope=str(body.get("grant_scope") or "default"),
+            session_ttl=str(body.get("session_ttl") or "30d"),
+        )
+        rem_pending = await provider.get_pending_consents_for_studio()
+        return JSONResponse(
+            {"ok": ok_dec, "message": msg_dec, "pending_consents": rem_pending},
+            status_code=200 if ok_dec else 404,
+            headers={"Cache-Control": "no-store"},
+        )
+
     async def studio_poll_ep(request: Request) -> Response:
         policy.refresh()
         if provider is not None:
@@ -7767,6 +7856,13 @@ def mount_standalone_status_ui(
             except Exception:
                 running_cnt = 0
 
+        pending_consents: List[Dict[str, Any]] = []
+        if provider is not None and hasattr(provider, "get_pending_consents_for_studio"):
+            try:
+                pending_consents = await provider.get_pending_consents_for_studio()
+            except Exception:
+                pending_consents = []
+
         return JSONResponse(
             {
                 "ok": True,
@@ -7776,6 +7872,7 @@ def mount_standalone_status_ui(
                 "consent_pair_code": pair_code,
                 "pair_code": pair_code,
                 "dynamic_pair_code": dynamic_pair_code,
+                "pending_consents": pending_consents,
                 "authorized_sessions_count": len(ui_sessions),
                 "authorized_sessions": ui_sessions,
                 "status_kind": status_kind,
@@ -9484,6 +9581,7 @@ def mount_standalone_status_ui(
         Route("/llms.txt", endpoint=tutorials_md_ep, methods=["GET", "HEAD"]),
         Route("/api/studio/state", endpoint=studio_state_ep, methods=["GET"]),
         Route("/api/studio/poll", endpoint=studio_poll_ep, methods=["GET"]),
+        Route("/api/studio/consent/decision", endpoint=studio_consent_decision_ep, methods=["POST"]),
         Route("/api/studio/gateway-debug", endpoint=studio_gateway_debug_ep, methods=["GET"]),
         Route("/api/studio/unlock", endpoint=studio_unlock_ep, methods=["POST"]),
         Route("/api/studio/lock", endpoint=studio_lock_ep, methods=["POST"]),

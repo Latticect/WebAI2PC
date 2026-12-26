@@ -798,18 +798,14 @@ def test_headless_studio_dual_viewport_and_skills_center_dom_flows(tmp_path: Pat
                 """() => {
                     const box = document.getElementById('mcp-url-box');
                     if (!box || !box.textContent.includes('https://gemini-bridge.example.net/mcp')) return false;
-                    const gd = document.getElementById('gemini-https-guide-details');
-                    if (gd) gd.open = true;
                     return {
                         mcpUrl: box.textContent.trim(),
                         httpsReadyClass: box.classList.contains('https-ready'),
-                        geminiTipVisible: getComputedStyle(document.getElementById('gemini-https-guide')).display !== 'none',
                     };
                 }""",
                 description="VPS tunnel URL propagated to top box",
             )
             assert vps_ui_res["httpsReadyClass"] is True
-            assert vps_ui_res["geminiTipVisible"] is True
 
             # 3) Write new consent_pair_code on disk and verify poll updates #pair-code-box without F5
             driver.close_settings()

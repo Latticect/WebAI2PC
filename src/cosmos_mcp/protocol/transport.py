@@ -3545,6 +3545,10 @@ def create_protocol_app(
         )
         return resp
 
+    async def consent_status_entry(request: Request) -> Response:
+        pol.refresh()
+        return await eff_provider.consent_status(request)
+
     async def consent_complete_entry(request: Request) -> Response:
         from cosmos_mcp.protocol.oauth_web import handle_consent_complete_request
 
@@ -4607,8 +4611,10 @@ def create_protocol_app(
             Route("/mcp/readonly", endpoint=readonly_protected, methods=["GET", "POST", "DELETE", "OPTIONS"]),
             Route("/oauth/local-bridge", endpoint=oauth_local_bridge_entry, methods=["GET"]),
             Route("/consent", endpoint=consent_entry, methods=["GET", "POST"]),
+            Route("/consent/status", endpoint=consent_status_entry, methods=["GET"]),
             Route("/consent/complete", endpoint=consent_complete_entry, methods=["GET"]),
             Route("/u/{node_id}/consent", endpoint=consent_entry, methods=["GET", "POST"]),
+            Route("/u/{node_id}/consent/status", endpoint=consent_status_entry, methods=["GET"]),
             Route("/u/{node_id}/consent/complete", endpoint=consent_complete_entry, methods=["GET"]),
             Route("/healthz", endpoint=health_endpoint, methods=["GET", "OPTIONS"]),
         ]

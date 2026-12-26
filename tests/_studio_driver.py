@@ -831,6 +831,19 @@ class StudioPageDriver:
 
     def select_host_scene(self, scene: str) -> None:
         self.close_settings()
+        has_switcher = bool(
+            self.cdp.evaluate("() => Boolean(document.getElementById('host-scene-switcher'))")
+        )
+        if not has_switcher:
+            self.wait_until(
+                """() => {
+                    const panel = document.getElementById('host-panel-unified');
+                    return Boolean(panel && panel.classList.contains('active'));
+                }""",
+                timeout_sec=4.0,
+                description="unified host panel active",
+            )
+            return
         self.cdp.evaluate(
             """(sc) => {
                 const btn = document.querySelector(`.host-seg-btn[data-host-scene="${sc}"]`);

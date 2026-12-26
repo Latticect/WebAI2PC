@@ -1610,7 +1610,10 @@ def test_s4_tutorials_page_and_swappable_brand_style_assets(tmp_path: Path) -> N
         assert root_res.status_code == 200
         assert "/static/themes.css" in root_res.text
         assert "/static/brand-packs.js" in root_res.text
-        assert 'href="/tutorials"' in root_res.text
+        assert "top-open-tutorials-btn" not in root_res.text
+        assert "open-onboarding-btn" not in root_res.text
+        assert "onboarding-wizard-band" not in root_res.text
+        assert "gemini-https-guide-details" not in root_res.text
         assert "data-appearance-switcher" in root_res.text
         assert 'data-brand-slot="header-mark"' in root_res.text
 

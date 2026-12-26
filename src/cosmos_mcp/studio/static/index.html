@@ -170,7 +170,6 @@
         <div class="header-right-group">
           <div class="ws-actions header-service-btns">
             <button type="button" class="btn btn-primary" id="quick-restore-dev-btn" style="display:none;">恢复开发</button>
-            <a href="/tutorials" class="btn" id="top-open-tutorials-btn" title="打开 6 大场景交互式实战教程与排障速查">实战教程</a>
             <button type="button" class="btn lang-toggle-btn" id="lang-toggle-btn" title="切换界面语言 / Switch Language" aria-label="切换语言 / Switch Language"><span class="lang-opt active" data-lang-opt="zh">中</span><span class="lang-sep">/</span><span class="lang-opt" data-lang-opt="en">EN</span></button>
             <button type="button" class="btn settings-trigger-btn" id="open-settings-btn" title="打开设置页（连接网关、Python 环境、工具扩展、技能管理、外观风格 · 快捷键 Ctrl+,）">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -191,10 +190,10 @@
 
     <!-- Local Emergency Re-auth Screen -->
     <section id="remote-lock-panel" class="card lock-screen" style="display:none;">
-      <h2 class="card-title">输入本机连接口令解锁本地应急开关</h2>
-      <p class="card-desc">安全控制面板默认仅开放本机 <code>127.0.0.1</code> 访问（公网网关自动拦截外部管理请求）；本机会话失效时可输入口令重新验证本地应急开关。</p>
+      <h2 class="card-title">输入后台登录密码解锁管理页面</h2>
+      <p class="card-desc">安全控制面板默认仅开放本机 <code>127.0.0.1</code> 访问（公网网关自动拦截外部管理请求）；可设置环境变量 <code>COSMOS_STUDIO_PASSWORD</code> 与 20 位 OAuth 备用口令分离。</p>
       <form id="remote-unlock-form" class="copy-row">
-        <input type="password" id="remote-pw-input" class="flex-input" placeholder="输入本机连接口令" autocomplete="off" required>
+        <input type="password" id="remote-pw-input" class="flex-input" placeholder="输入后台登录密码" autocomplete="off" required>
         <button type="button" class="btn" data-toggle-pw="remote-pw-input">显示</button>
         <button type="submit" class="btn btn-primary">验证并解锁</button>
       </form>
@@ -221,509 +220,174 @@
       <!-- VIEW 1: APP-SHELL SPLIT WORKBENCH (主控首页 · 零卡片堆叠)          -->
       <!-- ================================================================ -->
       <div id="workbench-view" class="workbench-view active">
-        <!-- FIRST-ENTRY 3-STEP ONBOARDING WIZARD (Auto-shown when sessions == 0, re-openable via #open-onboarding-btn) -->
-        <section class="ob-wizard-band" id="onboarding-wizard-band" style="display:none;" aria-label="首次连接配置向导">
-          <div class="ob-wizard-inner">
-            <div class="ob-wizard-top">
-              <div class="ob-wizard-title-group">
-                <span class="ob-kicker-badge">首次接入向导</span>
-                <h2 class="ob-wizard-title">4 步连上并体验你的网页端 AI</h2>
+        <div class="wb-main-grid">
+          <!-- MODULE 1: MCP 连接 -->
+          <section class="card wb-panel-card wb-module-card wb-conn-card" id="host-connection-top-card">
+            <div class="wb-panel-head wb-conn-head">
+              <div class="wb-panel-title-wrap wb-conn-head-left">
+                <h2 class="card-title" id="conn-unified-title" style="margin:0;">MCP 连接</h2>
+                <div class="top-gateway-switcher wb-gw-inline" id="top-gateway-switcher" style="display:none;" role="group" aria-label="已开启连接网关切换"></div>
+                <span class="wb-conn-session-chip" id="conn-bar-session-chip" style="display:none;">已连 <strong id="conn-bar-sessions-num">0</strong></span>
               </div>
-
-              <div class="ob-stepper" role="tablist" aria-label="配置向导步骤">
-                <button type="button" class="ob-step-pill active" id="ob-step-tab-1" data-ob-step="1" role="tab" aria-selected="true">
-                  <span class="ob-step-num" id="ob-step-num-1">1</span>
-                  <span>语言、平台与资源</span>
-                </button>
-                <span class="ob-step-line" aria-hidden="true"></span>
-                <button type="button" class="ob-step-pill" id="ob-step-tab-2" data-ob-step="2" role="tab" aria-selected="false">
-                  <span class="ob-step-num" id="ob-step-num-2">2</span>
-                  <span>生成网址并授权</span>
-                </button>
-                <span class="ob-step-line" aria-hidden="true"></span>
-                <button type="button" class="ob-step-pill" id="ob-step-tab-3" data-ob-step="3" role="tab" aria-selected="false">
-                  <span class="ob-step-num" id="ob-step-num-3">3</span>
-                  <span>选目录与首句验证</span>
-                </button>
-                <span class="ob-step-line" aria-hidden="true"></span>
-                <button type="button" class="ob-step-pill" id="ob-step-tab-4" data-ob-step="4" role="tab" aria-selected="false">
-                  <span class="ob-step-num" id="ob-step-num-4">4</span>
-                  <span>连上后立刻体验</span>
-                </button>
-              </div>
-
-              <div class="ob-top-actions">
-                <button type="button" class="btn btn-ghost btn-sm" id="ob-copy-ai-guide-btn" title="复制完整陪配提示词发给任意网页 AI，手把手带你配">让 AI 带我配</button>
-                <button type="button" class="btn btn-ghost btn-sm" id="ob-dismiss-btn">跳过向导 ×</button>
+              <div class="ws-actions wb-conn-head-right">
+                <button type="button" class="btn btn-primary" id="copy-mcp-url-btn" data-copy-url-kind="mcp">复制连接地址</button>
+                <button type="button" class="btn btn-tonal" id="run-conn-check-btn">检查连通性</button>
               </div>
             </div>
 
-            <!-- STEP 1: Language, Target Host, Existing Assets -->
-            <div class="ob-pane active" id="ob-pane-1" role="tabpanel">
-              <div class="ob-step1-grid">
-                <!-- Col 1: Language & Host -->
-                <div class="ob-col-card">
-                  <div class="ob-field-block">
-                    <div class="ob-field-label">1. 界面语言</div>
-                    <div class="ob-seg-group" id="ob-lang-group">
-                      <button type="button" class="ob-seg-choice active" data-ob-lang="zh">简体中文</button>
-                      <button type="button" class="ob-seg-choice" data-ob-lang="en">English</button>
-                    </div>
+            <div id="wb-conn-drawer" class="wb-conn-drawer open">
+              <!-- Inline 5-Layer End-to-End Connectivity Diagnostic Panel -->
+              <div id="conn-check-panel" class="conn-check-panel" style="display:none;" role="region" aria-label="连通性检查结果">
+                <div class="conn-check-head">
+                  <div class="conn-check-head-left">
+                    <span id="conn-check-badge" class="conn-check-pill is-checking">检测中…</span>
+                    <span id="conn-check-summary" class="conn-check-summary-txt">正在并发实测本机服务、代理、公网网关与协议握手…</span>
                   </div>
-
-                  <div class="ob-field-block" style="margin-top:16px;">
-                    <div class="ob-field-label">2. 准备连接哪个网页 AI？</div>
-                    <div class="ob-host-cards" id="ob-host-group">
-                      <button type="button" class="ob-choice-card active" data-ob-host="gemini">
-                        <div class="ob-choice-head">
-                          <span class="ob-radio-dot"></span>
-                          <span class="ob-choice-title">网页版 Google Gemini</span>
-                        </div>
-                        <div class="ob-choice-desc">支持桌面浏览器任务模式与同账号手机端 Gemini App 同步远控</div>
-                      </button>
-                      <button type="button" class="ob-choice-card" data-ob-host="chatgpt">
-                        <div class="ob-choice-head">
-                          <span class="ob-radio-dot"></span>
-                          <span class="ob-choice-title">网页版 ChatGPT</span>
-                        </div>
-                        <div class="ob-choice-desc">支持设置页 OAuth 直连或 Work 内置 Sites 一键部署，装好后日常用普通 Chat 零智能体额度改代码</div>
-                      </button>
-                    </div>
+                  <div class="ws-actions conn-check-head-actions">
+                    <button type="button" class="btn btn-sm" id="rerun-conn-check-btn">重新检测</button>
+                    <button type="button" class="btn btn-tonal btn-sm" id="copy-conn-diag-btn" disabled>复制脱敏诊断</button>
+                    <button type="button" class="btn btn-ghost btn-sm wb-dismiss-btn" id="close-conn-check-btn" title="关闭诊断面板" aria-label="关闭诊断面板">×</button>
                   </div>
                 </div>
-
-                <!-- Col 2: Existing Resources Checkboxes -->
-                <div class="ob-col-card">
-                  <div class="ob-field-label">3. 勾选你手头已有的资源（可不勾，直接免注册开箱用）</div>
-                  <div class="ob-check-list">
-                    <label class="ob-check-card" id="ob-lbl-has-cf">
-                      <input type="checkbox" id="ob-chk-has-cf">
-                      <div class="ob-check-body">
-                        <div class="ob-check-title-row">
-                          <span class="ob-check-title">我有 Cloudflare 账号（或愿用 Google 快捷登录）</span>
-                          <span class="ob-rec-tag">终身固定推荐</span>
-                        </div>
-                        <div class="ob-check-desc">粘贴一次令牌（部署后即刻清零销毁），3 秒自动部署免费专属网关（<code>*.workers.dev</code>，出站 443 WSS TLS + 256-bit 隧道密钥），关机重启网址不变。</div>
-                      </div>
-                    </label>
-
-                    <label class="ob-check-card" id="ob-lbl-has-vps">
-                      <input type="checkbox" id="ob-chk-has-vps">
-                      <div class="ob-check-body">
-                        <div class="ob-check-title-row">
-                          <span class="ob-check-title">我有自己的云服务器（VPS）或自有固定域名</span>
-                        </div>
-                        <div class="ob-check-desc">一键在自有服务器部署 24 小时常驻主站（Caddy TLS 1.3 自有终结 + 256-bit WSS / SSHv2），或接入已有 HTTPS 反代与隧道域名。</div>
-                      </div>
-                    </label>
-                  </div>
-
-                  <div class="ob-route-summary" id="ob-route-summary">
-                    <span class="ob-route-dot"></span>
-                    <span id="ob-route-summary-text">未勾选额外资源：默认调用系统内置 OpenSSH 免登录直连（本机 Ed25519 密钥 + SSHv2 / HTTPS 加密），零注册直接生成固定连接网址。</span>
-                  </div>
-                </div>
+                <div id="conn-check-steps" class="conn-check-steps"></div>
               </div>
 
-              <div class="ob-footer-bar">
-                <span class="ob-footer-hint">所有设置后续随时可在右上角「设置」中更改</span>
-                <div class="ws-actions">
-                  <button type="button" class="btn btn-primary" id="ob-next-to-2-btn">下一步：生成连接网址 →</button>
-                </div>
-              </div>
-            </div>
-
-            <!-- STEP 2: Tailored Single-Path Gateway & Host Binding -->
-            <div class="ob-pane" id="ob-pane-2" role="tabpanel">
-              <!-- Route Switcher (only shown if user checked BOTH Cloudflare & VPS) -->
-              <div class="ob-dual-route-bar" id="ob-dual-route-bar" style="display:none;">
-                <span class="ob-sub-label">你同时勾选了两项资源，当前使用：</span>
-                <button type="button" class="ob-mini-pill active" data-ob-route="cloudflare">Cloudflare 3 秒固定网关（省心推荐）</button>
-                <button type="button" class="ob-mini-pill" data-ob-route="self_hosted">自有云服务器 / 域名</button>
-              </div>
-
-              <!-- Gateway Setup Sub-block B: Cloudflare 3s Deploy -->
-              <div class="ob-gw-setup-box" id="ob-gw-box-cloudflare" style="display:none;">
-                <div class="ob-gw-setup-head">
-                  <strong>部署 Cloudflare 专属固定网关</strong>
-                  <span class="ob-gw-sub">令牌仅用于本次部署，完成后立即销毁</span>
-                </div>
-                <div class="ob-cf-inline-grid">
-                  <a href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener noreferrer" class="btn btn-tonal btn-sm" id="ob-open-cf-tpl-btn">① 打开 Cloudflare 预填令牌页</a>
-                  <input type="password" id="ob-cf-token-input" class="flex-input" placeholder="② 粘贴生成的 Cloudflare API 令牌" autocomplete="off">
-                  <input type="text" id="ob-cf-domain-input" class="flex-input" placeholder="选填：自定义域名（无则留空）">
-                  <button type="button" class="btn btn-primary btn-sm" id="ob-deploy-cf-btn">③ 3 秒部署固定网址</button>
-                </div>
-              </div>
-
-              <!-- Gateway Setup Sub-block C: VPS / Custom Domain -->
-              <div class="ob-gw-setup-box" id="ob-gw-box-vps" style="display:none;">
-                <div class="ob-gw-setup-head">
+              <!-- Compact 1-Line First-Message Wakeup Banner (inside drawer, dismissible) -->
+              <div id="first-wake-banner" class="wake-banner wb-wake-compact" style="display:none;" role="region" aria-label="首句唤醒提示">
+                <div class="wake-banner-top">
+                  <span class="wake-banner-title"><span class="wb-online-dot" aria-hidden="true"></span>已连上网页端 AI · 首句发送唤醒词即可开始</span>
                   <div class="ws-actions">
-                    <strong>接入自有云服务器或固定域名</strong>
-                    <button type="button" class="ob-mini-pill active" data-ob-vps-mode="vps">云服务器一键建主站</button>
-                    <button type="button" class="ob-mini-pill" data-ob-vps-mode="domain">已有 HTTPS 域名</button>
+                    <button type="button" class="btn btn-primary btn-sm wake-banner-btn" id="copy-wake-prompt-btn">复制首句唤醒测试词</button>
+                    <button type="button" class="btn btn-sm" id="copy-wake-skill-btn">复制 AI 操作守则（推荐存入 Skills）</button>
+                    <label class="chk-inline" id="wake-banner-autostart-wrap" style="font-size:12px;">
+                      <input type="checkbox" class="apple-switch apple-switch-sm" id="chk-wake-autostart">
+                      <span>开机自启</span>
+                    </label>
+                    <button type="button" class="btn btn-ghost btn-sm wb-dismiss-btn" id="dismiss-wake-banner-btn" title="隐藏提示条" aria-label="隐藏提示条">×</button>
                   </div>
                 </div>
-                <div class="ob-cf-inline-grid" id="ob-vps-ip-row">
-                  <input type="text" id="ob-vps-ip-input" class="flex-input" placeholder="服务器公网 IP（如 203.0.113.10）">
-                  <input type="password" id="ob-vps-pw-input" class="flex-input" placeholder="SSH 密码（已配本机密钥可留空）" autocomplete="off">
-                  <button type="button" class="btn btn-primary btn-sm" id="ob-deploy-vps-btn">一键部署 24h 主站</button>
-                </div>
-                <div class="ob-cf-inline-grid" id="ob-vps-domain-row" style="display:none;">
-                  <input type="text" id="ob-custom-domain-url-input" class="flex-input" placeholder="输入已反代本机端口的完整 HTTPS 域名（如 https://mcp.example.com）">
-                  <button type="button" class="btn btn-primary btn-sm" id="ob-save-domain-btn">保存并启用此域名</button>
-                </div>
               </div>
 
-              <!-- Tailored URL & Host Binding Card -->
-              <div class="ob-bind-card">
-                <div class="ob-bind-url-row">
-                  <span class="wb-url-tag" id="ob-url-badge">Gemini MCP</span>
-                  <div class="mono-value" id="ob-target-url-box" title="点击复制连接地址">正在建立加密连接通道…</div>
-                  <button type="button" class="btn btn-primary" id="ob-copy-and-open-btn">复制地址并打开 Gemini 连接器</button>
-                  <button type="button" class="btn btn-tonal" id="ob-only-copy-url-btn">仅复制地址</button>
-                </div>
-
-                <!-- Host-specific concise 2-line instructions -->
-                <div class="ob-bind-steps" id="ob-steps-gemini">
-                  <div class="ob-step-line-item"><span class="ob-mini-idx">A</span><span><strong>不要把网址直接粘进浏览器地址栏。</strong>打开 <a href="https://gemini.google.com/customize/connectors" target="_blank" rel="noopener noreferrer">gemini.google.com/customize/connectors</a>（或左下角「Personal Intelligence → Connected Apps」），点右上角「+ Custom」，粘贴到「MCP Server URL」配置栏后点 Next。</span></div>
-                  <div class="ob-step-line-item"><span class="ob-mini-idx">B</span><span>确认页点绿色<strong>「本机一键允许连接」</strong>（手机端输入配对码 <code id="ob-pair-code-inline">------</code>），再回到连接器页把 App actions 设为 Always allow。</span></div>
-                  <details class="tut-shot-fold" id="ob-gemini-shots-fold" data-gemini-shot-gallery>
-                    <summary class="tut-shot-summary">
-                      <span class="tut-shot-summary-left">
-                        <svg class="tut-shot-chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 4 10 8 6 12"></polyline></svg>
-                        <span>查看 4 步实拍截图教程</span>
-                      </span>
-                      <span class="tut-shot-hint">点击展开，支持点击放大</span>
-                    </summary>
-                  </details>
-                </div>
-
-                <div class="ob-bind-steps" id="ob-steps-chatgpt" style="display:none;">
-                  <div class="ob-step-line-item"><span class="ob-mini-idx">A</span><span><strong>允许外部自定义 MCP 的账号（约 15 秒）：</strong>打开 ChatGPT 连接器设置点「+ → Add custom MCP server」，名称填 <code>WebAI2PC</code>，粘贴上方 <code>/mcp</code> 地址选 OAuth，确认页点绿色<strong>「本机一键允许连接」</strong>。</span></div>
-                  <div class="ob-step-line-item"><span class="ob-mini-idx">B</span><span><strong>工作区提示 403 或希望 AI 一键代配（约 2 分钟）：</strong>点右侧按钮发给任意 ChatGPT <code>Work</code> 对话，由内置 <code>ChatGPT Sites</code> 单回合部署私有桥接，装好后新开普通 <code>Chat</code> 对话发 <code>@WebAI2PC</code> 即可：<button type="button" class="btn btn-ghost btn-sm" id="ob-copy-cgpt-work-btn" style="margin-left:4px;">复制一键配置提示词（发给 Work）</button></span></div>
-                </div>
-
-                <div class="ob-live-conn-status" id="ob-live-conn-status">
-                  <span class="ob-pulse-dot" id="ob-conn-dot"></span>
-                  <span id="ob-conn-status-text">正在等待网页端完成授权连接（点完允许后此处会自动打勾）…</span>
-                </div>
+              <div id="local-loopback-guide" class="callout callout-warn wb-compact-callout" style="display:none;">
+                <span id="local-loopback-warn-title">当前未开启公网 HTTPS 通道，网页端 AI 需要公网 HTTPS 地址才能连接。</span>
+                <button type="button" class="btn btn-primary btn-sm" id="quick-enable-cf-btn">一键开启默认连接网关</button>
               </div>
 
-              <div class="ob-footer-bar">
-                <button type="button" class="btn btn-ghost" id="ob-back-to-1-btn">← 上一步</button>
+              <div id="overview-channel-callout" class="callout callout-info wb-compact-callout" style="display:none;"></div>
+
+              <div id="workers-proxy-alert" class="callout callout-warn wb-compact-callout wb-proxy-callout" style="display:none;">
+                <div class="wb-proxy-callout-body">
+                  <div class="callout-strong-title">本机浏览器暂未直连 *.workers.dev（首次绑定提示）</div>
+                  <div class="callout-sub-note">若浏览器打开连接器授权页加载缓慢，可在代理软件临时切全局 10 秒完成绑定，或在设置页填写自定义域名。</div>
+                </div>
                 <div class="ws-actions">
-                  <button type="button" class="btn btn-primary" id="ob-next-to-3-btn">下一步：选目录与发首句 →</button>
-                </div>
-              </div>
-            </div>
-
-            <!-- STEP 3: Confirm Workspace Folder & Send First Wake Message -->
-            <div class="ob-pane" id="ob-pane-3" role="tabpanel">
-              <div class="ob-step3-grid">
-                <div class="ob-col-card">
-                  <div class="ob-field-label">1. 确认开放给 AI 的本地工作目录</div>
-                  <div class="ob-ws-row">
-                    <code class="ob-ws-path" id="ob-primary-ws-box">-</code>
-                    <button type="button" class="btn btn-tonal btn-sm" id="ob-pick-folder-btn">换个文件夹</button>
-                  </div>
-                  <div class="ob-choice-desc" style="margin-top:8px;">AI 默认只在此目录内读写与运行代码；每次修改自动留存快照，可在主控台右栏一键撤回。</div>
-                </div>
-
-                <div class="ob-col-card">
-                  <div class="ob-field-label">2. 复制第一句测试指令发给网页端 AI</div>
-                  <div class="ob-wake-box">
-                    <code id="ob-wake-preview-code">@连接器名称 帮我看看当前工作目录里有哪些文件</code>
-                  </div>
-                  <div class="ws-actions" style="margin-top:10px;">
-                    <button type="button" class="btn btn-primary btn-sm" id="ob-copy-wake-btn">复制首句测试词</button>
-                    <button type="button" class="btn btn-tonal btn-sm" id="ob-copy-skill-btn">复制 AI 操作守则（推荐存入 Skills）</button>
-                  </div>
+                  <a href="https://gemini.google.com/customize/connectors" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">继续打开 Gemini</a>
+                  <button type="button" class="btn btn-sm" id="focus-custom-domain-btn">自定义域名</button>
+                  <button type="button" class="btn btn-ghost btn-sm wb-dismiss-btn" id="dismiss-workers-proxy-alert-btn" title="关闭提示" aria-label="关闭提示">×</button>
                 </div>
               </div>
 
-              <div class="ob-footer-bar">
-                <button type="button" class="btn btn-ghost" id="ob-back-to-2-btn">← 上一步</button>
-                <div class="ws-actions">
-                  <button type="button" class="btn btn-ghost" id="ob-skip-to-console-btn">直接进入主控台</button>
-                  <button type="button" class="btn btn-primary" id="ob-next-to-4-btn">下一步：连上后立刻体验 →</button>
+              <!-- Unified Host Connection Panel (Web Gemini & Web ChatGPT share the same /mcp URL) -->
+              <div class="host-scene-panel active" id="host-panel-unified" role="region" aria-label="MCP 连接地址">
+                <div class="url-action-row wb-url-row">
+                  <span class="wb-url-tag" id="mcp-url-label" title="完整读写连接地址（网页版 Gemini 与 ChatGPT 共用）">MCP 地址</span>
+                  <div class="mono-value" id="mcp-url-box" title="点击直接复制连接地址">正在建立加密连接通道…</div>
+                  <button type="button" class="btn btn-tonal" id="open-gemini-connectors-btn">打开 Gemini 连接器</button>
                 </div>
-              </div>
-            </div>
-
-            <!-- STEP 4: Try 3 One-Shot 3D WebGL2 Demos Immediately -->
-            <div class="ob-pane" id="ob-pane-4" role="tabpanel">
-              <div class="ob-showcase-intro">
-                <span>选一个下面的一句话案例，复制后在对话框里输入 <code>@</code> 选中你刚命名的连接器，粘贴发送即可看效果。</span>
-              </div>
-              <div class="ob-showcase-grid">
-                <div class="ob-showcase-card">
-                  <img class="ob-showcase-thumb" data-showcase-img="blackhole" src="/static/showcase/case-01-blackhole.png" alt="黑洞引力透镜仿真" loading="lazy" width="640" height="360">
-                  <div class="ob-showcase-info">
-                    <h3 class="ob-showcase-title">黑洞引力透镜仿真</h3>
-                    <p class="ob-showcase-meta">写一个纯离线 3D 黑洞网页，支持三组电影机位与物理滑块实时调节。</p>
-                  </div>
-                  <pre class="ob-showcase-prompt-preview" data-ob-showcase-preview="blackhole" hidden></pre>
-                  <div class="ob-showcase-foot">
-                    <button type="button" class="btn btn-primary btn-sm" id="ob-copy-showcase-blackhole-btn" data-ob-copy-showcase="blackhole">复制提示词</button>
-                    <button type="button" class="btn-link-subtle" data-ob-toggle-showcase="blackhole" aria-expanded="false">查看全文</button>
-                  </div>
-                </div>
-
-                <div class="ob-showcase-card">
-                  <img class="ob-showcase-thumb" data-showcase-img="holo" src="/static/showcase/case-02-holo-cards.png" alt="元素全息金属典藏卡" loading="lazy" width="640" height="360">
-                  <div class="ob-showcase-info">
-                    <h3 class="ob-showcase-title">元素全息金属典藏卡</h3>
-                    <p class="ob-showcase-meta">无外链生成 3 张带金属彩虹反光的 3D 元素卡，支持悬停倾角与翻转。</p>
-                  </div>
-                  <pre class="ob-showcase-prompt-preview" data-ob-showcase-preview="holo" hidden></pre>
-                  <div class="ob-showcase-foot">
-                    <button type="button" class="btn btn-primary btn-sm" id="ob-copy-showcase-holo-btn" data-ob-copy-showcase="holo">复制提示词</button>
-                    <button type="button" class="btn-link-subtle" data-ob-toggle-showcase="holo" aria-expanded="false">查看全文</button>
-                  </div>
-                </div>
-
-                <div class="ob-showcase-card">
-                  <img class="ob-showcase-thumb" data-showcase-img="canyon" src="/static/showcase/case-03-neon-canyon.png" alt="霓虹峡谷 3D 低空飞行" loading="lazy" width="640" height="360">
-                  <div class="ob-showcase-info">
-                    <h3 class="ob-showcase-title">霓虹峡谷 3D 低空飞行</h3>
-                    <p class="ob-showcase-meta">自动建 5 文件本地工程，生成带合成音效的 3D 飞行小游戏并本地运行。</p>
-                  </div>
-                  <pre class="ob-showcase-prompt-preview" data-ob-showcase-preview="canyon" hidden></pre>
-                  <div class="ob-showcase-foot">
-                    <button type="button" class="btn btn-primary btn-sm" id="ob-copy-showcase-canyon-btn" data-ob-copy-showcase="canyon">复制提示词</button>
-                    <button type="button" class="btn-link-subtle" data-ob-toggle-showcase="canyon" aria-expanded="false">查看全文</button>
-                  </div>
-                </div>
-              </div>
-
-              <div class="ob-footer-bar">
-                <button type="button" class="btn btn-ghost" id="ob-back-to-3-btn">← 上一步</button>
-                <div class="ws-actions">
-                  <button type="button" class="btn btn-primary" id="ob-finish-btn">完成并进入主控台</button>
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <!-- 1-LINE CONNECTION COMMAND BAR (Collapsed when connected; Details drawer on click) -->
-        <section class="wb-conn-card" id="host-connection-top-card">
-          <div class="wb-conn-head">
-            <div class="wb-conn-head-left">
-              <div class="host-seg-bar wb-host-seg" id="host-scene-switcher" role="tablist" aria-label="目标网页宿主选择">
-                <button type="button" class="host-seg-btn active" role="tab" aria-selected="true" data-host-scene="gemini">网页版 Gemini</button>
-                <button type="button" class="host-seg-btn" role="tab" aria-selected="false" data-host-scene="chatgpt">网页版 ChatGPT</button>
-              </div>
-              <div class="top-gateway-switcher wb-gw-inline" id="top-gateway-switcher" style="display:none;" role="group" aria-label="已开启连接网关切换"></div>
-              <span class="wb-conn-session-chip" id="conn-bar-session-chip" style="display:none;">已连 <strong id="conn-bar-sessions-num">0</strong></span>
-            </div>
-            <div class="ws-actions wb-conn-head-right">
-              <button type="button" class="btn btn-primary" id="copy-mcp-url-btn" data-copy-url-kind="mcp">复制连接地址</button>
-              <button type="button" class="btn btn-tonal" id="run-conn-check-btn">检查连通性</button>
-              <button type="button" class="btn btn-ghost" id="toggle-conn-details-btn" aria-expanded="true" aria-controls="wb-conn-drawer">详情与配对 ▾</button>
-              <button type="button" class="btn btn-ghost" id="open-onboarding-btn" title="重新打开首次接入配置向导">接入向导</button>
-              <button type="button" class="btn btn-ghost" id="open-settings-gateways-btn" data-open-settings="gateways">通道设置</button>
-            </div>
-          </div>
-
-          <div id="wb-conn-drawer" class="wb-conn-drawer open">
-            <!-- Inline 5-Layer End-to-End Connectivity Diagnostic Panel -->
-            <div id="conn-check-panel" class="conn-check-panel" style="display:none;" role="region" aria-label="连通性检查结果">
-              <div class="conn-check-head">
-                <div class="conn-check-head-left">
-                  <span id="conn-check-badge" class="conn-check-pill is-checking">检测中…</span>
-                  <span id="conn-check-summary" class="conn-check-summary-txt">正在并发实测本机服务、代理、公网网关与协议握手…</span>
-                </div>
-                <div class="ws-actions conn-check-head-actions">
-                  <button type="button" class="btn btn-sm" id="rerun-conn-check-btn">重新检测</button>
-                  <button type="button" class="btn btn-tonal btn-sm" id="copy-conn-diag-btn" disabled>复制脱敏诊断</button>
-                  <button type="button" class="btn btn-ghost btn-sm wb-dismiss-btn" id="close-conn-check-btn" title="关闭诊断面板" aria-label="关闭诊断面板">×</button>
-                </div>
-              </div>
-              <div id="conn-check-steps" class="conn-check-steps"></div>
-            </div>
-
-            <!-- Compact 1-Line First-Message Wakeup Banner (inside drawer, dismissible) -->
-            <div id="first-wake-banner" class="wake-banner wb-wake-compact" style="display:none;" role="region" aria-label="首句唤醒提示">
-              <div class="wake-banner-top">
-                <span class="wake-banner-title"><span class="wb-online-dot" aria-hidden="true"></span>已连上网页端 AI · 首句发送唤醒词即可开始</span>
-                <div class="ws-actions">
-                  <button type="button" class="btn btn-primary btn-sm wake-banner-btn" id="copy-wake-prompt-btn">复制首句唤醒测试词</button>
-                  <button type="button" class="btn btn-sm" id="copy-wake-skill-btn">复制 AI 操作守则（推荐存入 Skills）</button>
-                  <label class="chk-inline" id="wake-banner-autostart-wrap" style="font-size:12px;">
-                    <input type="checkbox" class="apple-switch apple-switch-sm" id="chk-wake-autostart">
-                    <span>开机自启</span>
-                  </label>
-                  <button type="button" class="btn btn-ghost btn-sm wb-dismiss-btn" id="dismiss-wake-banner-btn" title="隐藏提示条" aria-label="隐藏提示条">×</button>
-                </div>
-              </div>
-            </div>
-
-            <div id="local-loopback-guide" class="callout callout-warn wb-compact-callout" style="display:none;">
-              <span id="local-loopback-warn-title">当前未开启公网 HTTPS 通道，网页端 AI 需要公网 HTTPS 地址才能连接。</span>
-              <button type="button" class="btn btn-primary btn-sm" id="quick-enable-cf-btn">一键开启默认连接网关</button>
-            </div>
-
-            <div id="overview-channel-callout" class="callout callout-info wb-compact-callout" style="display:none;"></div>
-
-            <div id="workers-proxy-alert" class="callout callout-warn wb-compact-callout wb-proxy-callout" style="display:none;">
-              <div class="wb-proxy-callout-body">
-                <div class="callout-strong-title">本机浏览器暂未直连 *.workers.dev（首次绑定提示）</div>
-                <div class="callout-sub-note">若浏览器打开连接器授权页加载缓慢，可在代理软件临时切全局 10 秒完成绑定，或在设置页填写自定义域名。</div>
-              </div>
-              <div class="ws-actions">
-                <a href="https://gemini.google.com/customize/connectors" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">继续打开 Gemini</a>
-                <button type="button" class="btn btn-sm" id="focus-custom-domain-btn">自定义域名</button>
-                <button type="button" class="btn btn-ghost btn-sm wb-dismiss-btn" id="dismiss-workers-proxy-alert-btn" title="关闭提示" aria-label="关闭提示">×</button>
-              </div>
-            </div>
-
-            <!-- Host Panel A: Web Gemini -->
-            <div class="host-scene-panel active" id="host-panel-gemini" role="tabpanel">
-              <div class="url-action-row wb-url-row">
-                <span class="wb-url-tag" id="mcp-url-label" title="完整读写连接地址（网页版 Gemini 与同账号手机端共用）">Gemini MCP</span>
-                <div class="mono-value" id="mcp-url-box" title="点击直接复制连接地址">正在建立加密连接通道…</div>
-                <button type="button" class="btn btn-tonal" id="open-gemini-connectors-btn">打开 Gemini 连接器</button>
-              </div>
-            </div>
-
-          <!-- Host Panel B: Web ChatGPT -->
-          <div class="host-scene-panel" id="host-panel-chatgpt" role="tabpanel">
-            <div class="chatgpt-ep-box">
-              <span class="field-label" id="chatgpt-full-url-label">网页版 ChatGPT（允许外部 MCP 时粘贴地址 15 秒 OAuth 直连；工作区报 403 时点「复制一键配置提示词」发给 Work 由内置 Sites 单回合部署，日常用 Chat 省额度）</span>
-              <div class="copy-row">
-                <div class="mono-value" id="chatgpt-full-url-box" title="点击直接复制连接地址">正在建立加密连接通道…</div>
-                <button type="button" class="btn btn-primary btn-sm" id="copy-chatgpt-assist-full-btn" data-copy-chatgpt-assist="mcp" title="复制单回合配置提示词发给 ChatGPT Work，由内置 ChatGPT Sites 直接部署私有 MCP 桥接" disabled>复制一键配置提示词（发给 Work）</button>
-                <button type="button" class="btn btn-sm" id="copy-chatgpt-full-btn" data-copy-url-kind="mcp" disabled>仅复制地址</button>
-              </div>
-            </div>
-          </div>
-
-          <p id="conn-private-url-notice" style="margin:6px 0 0;font-size:12px;line-height:1.45;color:var(--text-secondary);">注意：控制台复制出的连接地址与接入指令仅限填入本人登录的 AI 账号，请勿截图或粘贴发到群聊、公开帖子与 Issue。</p>
-
-          <!-- Clean Collapsible Footer Strips (Guide + Pairing/Sessions, zero micro-button clutter) -->
-          <div class="wb-fold-strips">
-            <details id="gemini-https-guide-details" class="wb-fold-item">
-              <summary class="wb-fold-summary">
-                <span class="wb-fold-summary-left">
-                  <svg class="summary-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 4 10 8 6 12"></polyline></svg>
-                  <span id="gemini-guide-summary-text">首次绑定步骤与唤醒词</span>
-                </span>
-              </summary>
-              <div class="wb-fold-body" id="gemini-https-guide">
-                <ol class="wb-guide-ol">
-                  <li><strong>Gemini：</strong><strong>勿在浏览器地址栏直接打开 <code>/mcp</code></strong>，请打开 <a href="https://gemini.google.com/customize/connectors" target="_blank" rel="noopener noreferrer"><code>gemini.google.com/customize/connectors</code></a>（或左下角菜单 <code>Personal Intelligence -&gt; Connected Apps</code>），点右上角 <code>+ Custom</code>，把上方 <code>https://.../mcp</code> 粘贴到 <code>MCP Server URL</code> 配置栏点 <code>Next</code>，确认页点「本机一键允许连接」并把 <code>App actions</code> 设为 <code>Always allow</code>；首句输入 <code>@连接器名称</code> 唤醒。</li>
-                  <li><strong>ChatGPT（设置页直连或 Work 一键部署 · 日常用 Chat 省额度）：</strong>允许外部自定义 MCP 的账号可直接复制上方 <code>/mcp</code> 地址在 ChatGPT 连接器页按 OAuth 直连；若工作区对外部 MCP 报 <code>403</code>（或希望 AI 一键代配），点上方「复制一键配置提示词（发给 Work）」粘贴发给任意 <code>Work</code> 对话，即可由内置 <code>ChatGPT Sites</code> 单回合部署私有桥接插件。装好后同账号互通：日常改代码跑脚本在普通 <code>Chat</code> 模式发 <code>@WebAI2PC</code>（不扣 <code>Work / Codex</code> 额度），长程与定时任务用 <code>Work</code> 模式，首次调用 <code>pc_get_status</code> 验证。</li>
-                </ol>
-                <div class="ws-actions" style="margin-top:10px;">
-                  <button type="button" class="btn btn-sm" id="copy-gemini-guide-wake-btn">复制唤醒词</button>
-                  <button type="button" class="btn btn-sm" id="copy-host-skill-btn">复制 AI 守则</button>
+                <div class="ws-actions wb-unified-actions">
+                  <button type="button" class="btn btn-sm" id="copy-host-skill-btn" title="复制 AI 操作守则（可存入 Gemini Skills）">复制 Gemini 守则</button>
+                  <button type="button" class="btn btn-sm" id="copy-chatgpt-assist-full-btn" data-copy-chatgpt-assist="mcp" title="复制单回合配置提示词发给 ChatGPT Work，由内置 ChatGPT Sites 直接部署私有 MCP 桥接" disabled>复制 ChatGPT Work 配置词</button>
                   <button type="button" class="btn btn-sm" id="copy-chatgpt-wake-btn">复制 ChatGPT 首句</button>
                   <button type="button" class="btn btn-sm" id="copy-chatgpt-skill-btn">复制 ChatGPT 守则</button>
-                  <a href="/tutorials" class="btn btn-sm" id="guide-open-tutorials-link">图文教程</a>
                 </div>
               </div>
-            </details>
+            </div>
+          </section>
 
-            <details id="pairing-sessions-details" class="wb-fold-item">
-              <summary class="wb-fold-summary">
-                <span class="wb-fold-summary-left">
+          <!-- MODULE 2: 已连会话 -->
+          <section class="card wb-panel-card wb-module-card" id="wb-sessions-card">
+            <div class="wb-panel-head">
+              <div class="wb-panel-title-wrap">
+                <h2 class="card-title" style="margin:0;">已连会话</h2>
+                <span class="tab-count-pill" id="sessions-count">0</span>
+              </div>
+              <button type="button" class="btn btn-danger btn-sm" id="revoke-sessions-btn" disabled>全部断开</button>
+            </div>
+
+            <div class="wb-sessions-body">
+              <ul class="item-list compact-session-list" id="authorized-sessions-list" style="margin:0 0 10px;max-height:180px;overflow-y:auto;"></ul>
+
+              <details id="manual-pair-codes-details" class="pat-mint-details" style="margin-bottom:8px;">
+                <summary class="pat-mint-summary">
                   <svg class="summary-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 4 10 8 6 12"></polyline></svg>
-                  <span>已连会话</span>
-                  <span class="wb-inline-metric">已连 <strong id="sessions-count">0</strong></span>
-                </span>
-              </summary>
-              <div class="wb-fold-body">
-                <div class="pair-mini-box" style="margin-bottom:10px;">
-                  <div class="field-head-between" style="margin-bottom:6px;">
-                    <span class="field-label" style="margin:0;">已连接网页会话列表</span>
-                    <button type="button" class="btn btn-danger btn-sm" id="revoke-sessions-btn" disabled>全部断开</button>
+                  <span>20 位固定备用口令（无后台弹窗时兜底使用）</span>
+                </summary>
+                <div class="pat-mint-body">
+                  <div class="pair-mini-box">
+                    <div class="field-head-between" style="margin-bottom:6px;">
+                      <span class="field-label" style="margin:0;">20 位固定备用口令（仅无后台弹窗或回环被拦截时使用）</span>
+                      <div class="ws-actions">
+                        <button type="button" class="btn btn-sm" id="toggle-pw-btn">显示口令</button>
+                        <button type="button" class="btn btn-sm" id="copy-pw-btn">复制备用口令</button>
+                      </div>
+                    </div>
+                    <div class="mono-value" id="conn-pw-box" data-secret="" data-shown="0" style="padding:7px 12px;font-size:13px;">••••••••••••••••••••</div>
                   </div>
-                  <ul class="item-list compact-session-list" id="authorized-sessions-list" style="margin:0;max-height:150px;overflow-y:auto;"></ul>
                 </div>
+              </details>
 
-                <details id="manual-pair-codes-details" class="pat-mint-details" style="margin-bottom:8px;">
-                  <summary class="pat-mint-summary">
-                    <svg class="summary-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 4 10 8 6 12"></polyline></svg>
-                    <span>异地 / 手机手动配对码（同机一键授权无需使用）</span>
-                  </summary>
-                  <div class="pat-mint-body">
-                    <div class="ws-actions" style="margin-bottom:10px;align-items:center;flex-wrap:wrap;">
-                      <span class="wb-inline-metric">6位码 <strong id="dynamic-pair-code-box" class="clickable-code" title="点击复制 6 位动态配对码">------</strong></span>
-                      <button type="button" class="btn btn-sm" id="copy-dynamic-code-btn">复制 6 位码</button>
-                      <span class="wb-inline-metric">核对 <strong id="pair-code-box" class="clickable-code" title="点击复制 4 位核对码">----</strong></span>
-                      <button type="button" class="btn btn-sm" id="copy-pair-code-btn">复制核对码</button>
-                    </div>
-                    <div class="pair-mini-box">
-                      <div class="field-head-between" style="margin-bottom:6px;">
-                        <span class="field-label" style="margin:0;">20 位固定备用口令（仅回环被拦截时使用）</span>
-                        <div class="ws-actions">
-                          <button type="button" class="btn btn-sm" id="toggle-pw-btn">显示口令</button>
-                          <button type="button" class="btn btn-sm" id="copy-pw-btn">复制备用口令</button>
-                        </div>
-                      </div>
-                      <div class="mono-value" id="conn-pw-box" data-secret="" data-shown="0" style="padding:7px 12px;font-size:13px;">••••••••••••••••••••</div>
-                    </div>
+              <details id="pat-mint-details" class="pat-mint-details">
+                <summary class="pat-mint-summary">
+                  <svg class="summary-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 4 10 8 6 12"></polyline></svg>
+                  <span>高级：本地 CLI 专用密钥</span>
+                  <span class="tag tag-muted">仅本机 127.0.0.1 可签发 · 随时一键断开</span>
+                </summary>
+                <div class="pat-mint-body">
+                  <p class="item-meta" style="margin:0 0 8px;">用于无外部 MCP 权限但可发布私有 <code>ChatGPT Sites</code> 的工作区（填入 Sites 后台加密环境变量 Secrets），或无浏览器本地 CLI 客户端；密钥在本地仅存 SHA-256 哈希，签发后同步出现在上方已连会话列表。</p>
+                  <div class="pat-form-row">
+                    <select id="pat-scope-select" aria-label="专用密钥权限范围">
+                      <option value="readwrite" selected>工作区读写（允许 /mcp · 默认）</option>
+                      <option value="readonly">仅只读（限 /mcp/readonly）</option>
+                    </select>
+                    <select id="pat-ttl-select" aria-label="专用密钥有效天数">
+                      <option value="7">有效期 7 天</option>
+                      <option value="30" selected>有效期 30 天</option>
+                      <option value="90">有效期 90 天</option>
+                    </select>
+                    <input type="text" id="pat-label-input" class="flex-input" maxlength="60" placeholder="备注名称（选填，如 私有 Sites 助手 / 本地 CLI）">
+                    <button type="button" class="btn btn-tonal btn-sm" id="mint-pat-btn">本机生成专用密钥</button>
                   </div>
-                </details>
-
-                <details id="pat-mint-details" class="pat-mint-details">
-                  <summary class="pat-mint-summary">
-                    <svg class="summary-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 4 10 8 6 12"></polyline></svg>
-                    <span>高级：本地 CLI 专用密钥</span>
-                    <span class="tag tag-muted">仅本机 127.0.0.1 可签发 · 随时一键断开</span>
-                  </summary>
-                  <div class="pat-mint-body">
-                    <p class="item-meta" style="margin:0 0 8px;">用于无外部 MCP 权限但可发布私有 <code>ChatGPT Sites</code> 的工作区（填入 Sites 后台加密环境变量 Secrets），或无浏览器本地 CLI 客户端；密钥在本地仅存 SHA-256 哈希，签发后同步出现在上方已连会话列表。</p>
-                    <div class="pat-form-row">
-                      <select id="pat-scope-select" aria-label="专用密钥权限范围">
-                        <option value="readwrite" selected>工作区读写（允许 /mcp · 默认）</option>
-                        <option value="readonly">仅只读（限 /mcp/readonly）</option>
-                      </select>
-                      <select id="pat-ttl-select" aria-label="专用密钥有效天数">
-                        <option value="7">有效期 7 天</option>
-                        <option value="30" selected>有效期 30 天</option>
-                        <option value="90">有效期 90 天</option>
-                      </select>
-                      <input type="text" id="pat-label-input" class="flex-input" maxlength="60" placeholder="备注名称（选填，如 私有 Sites 助手 / 本地 CLI）">
-                      <button type="button" class="btn btn-tonal btn-sm" id="mint-pat-btn">本机生成专用密钥</button>
+                  <div id="pat-loopback-only-hint" class="item-meta" style="display:none;margin-top:6px;color:var(--danger);">当前非本机 127.0.0.1 直连访问，已禁止签发专用密钥。</div>
+                  <div id="pat-once-result-box" class="pat-once-result" style="display:none;" role="alert">
+                    <div class="pat-danger-alert" id="pat-danger-warning-text">
+                      <strong>防外发安全红线：</strong>严禁将此专用密钥发进与 AI 的聊天对话框、微信群、论坛或公开 Issue！仅限填入 ChatGPT Sites 后台专用的环境变量（Secrets）输入框或本地 CLI 配置文件；关闭本提示后不再显示明文，如怀疑泄露请在已授权列表点击『断开』立即作废。
                     </div>
-                    <div id="pat-loopback-only-hint" class="item-meta" style="display:none;margin-top:6px;color:var(--danger);">当前非本机 127.0.0.1 直连访问，已禁止签发专用密钥。</div>
-                    <div id="pat-once-result-box" class="pat-once-result" style="display:none;" role="alert">
-                      <div class="pat-danger-alert" id="pat-danger-warning-text">
-                        <strong>防外发安全红线：</strong>严禁将此专用密钥发进与 AI 的聊天对话框、微信群、论坛或公开 Issue！仅限填入 ChatGPT Sites 后台专用的环境变量（Secrets）输入框或本地 CLI 配置文件；关闭本提示后不再显示明文，如怀疑泄露请在已授权列表点击『断开』立即作废。
-                      </div>
-                      <div class="copy-row" style="margin-top:8px;">
-                        <div class="mono-value" id="pat-once-token-value" style="font-size:12.5px;"></div>
-                        <button type="button" class="btn btn-primary btn-sm" id="copy-pat-token-btn">复制专用密钥</button>
-                        <button type="button" class="btn btn-sm" id="dismiss-pat-result-btn">关闭并擦除明文</button>
-                      </div>
-                      <div class="item-meta" id="pat-once-meta-text" style="margin-top:6px;"></div>
+                    <div class="copy-row" style="margin-top:8px;">
+                      <div class="mono-value" id="pat-once-token-value" style="font-size:12.5px;"></div>
+                      <button type="button" class="btn btn-primary btn-sm" id="copy-pat-token-btn">复制专用密钥</button>
+                      <button type="button" class="btn btn-sm" id="dismiss-pat-result-btn">关闭并擦除明文</button>
                     </div>
+                    <div class="item-meta" id="pat-once-meta-text" style="margin-top:6px;"></div>
                   </div>
-                </details>
-              </div>
-            </details>
-          </div>
-          </div>
-        </section>
+                </div>
+              </details>
+            </div>
+          </section>
 
-
-        <!-- LOWER 2-COLUMN WORKBENCH GRID: Workspaces+Safety (Left) & Activity+Undo (Right) -->
-        <div class="wb-main-grid">
-          <!-- LEFT COLUMN: Workspaces + Clear Live Permission Setting -->
-          <section class="card wb-panel-card" id="wb-workspace-card">
+          <!-- MODULE 3: 开放工作目录 -->
+          <section class="card wb-panel-card wb-module-card" id="wb-workspace-card">
             <div class="wb-panel-head wb-panel-head-row">
               <div class="wb-panel-title-wrap">
                 <h2 class="card-title" style="margin:0;">开放工作目录</h2>
                 <span class="tab-count-pill" id="tab-badge-workspace">1</span>
               </div>
-              <button type="button" class="wb-rules-jump-btn" id="wb-project-rules-jump-btn" title="前往「工具与扩展」管理项目规范模式">
-                <span id="wb-project-rules-status-text">项目规范：轻量提醒（默认）</span>
-                <span aria-hidden="true">▸</span>
-              </button>
+              <div class="ws-actions" style="gap:8px;flex-wrap:wrap;justify-content:flex-end;">
+                <button type="button" class="wb-rules-jump-btn" id="wb-project-rules-jump-btn" title="前往「工具与扩展」管理项目规范模式">
+                  <span id="wb-project-rules-status-text">项目规范：轻量提醒（默认）</span>
+                  <span aria-hidden="true">▸</span>
+                </button>
+                <button type="button" class="btn btn-primary btn-sm" id="open-add-ws-modal-btn">添加目录</button>
+              </div>
             </div>
 
             <!-- Live Permission Setting Box (visually distinct from view tabs) -->
@@ -749,62 +413,10 @@
             </div>
 
             <ul class="ws-list wb-ws-list" id="workspace-roots-list"></ul>
-
-            <div class="wb-ws-add-bar">
-              <div class="copy-row">
-                <button type="button" class="btn btn-primary" id="open-tree-picker-btn" title="在页内直接展开本机盘符与目录树，不弹系统窗口">浏览目录树</button>
-                <input type="text" id="manual-ws-input" class="flex-input" placeholder="或输入、粘贴文件夹路径，回车添加">
-                <button type="button" class="btn btn-tonal" id="add-manual-ws-btn">添加</button>
-              </div>
-              <div class="wb-ws-add-meta">
-                <label class="chk-inline wb-ro-add-chk">
-                  <input type="checkbox" class="apple-switch apple-switch-sm" id="chk-add-ws-readonly">
-                  <span>以只读参考目录添加</span>
-                </label>
-                <div class="wb-ws-helper-links">
-                  <details id="discover-dirs-details" class="wb-discover-details">
-                    <summary class="wb-discover-summary">常用目录快选 ▸</summary>
-                    <div class="wb-discover-body">
-                      <div class="field-head-between" style="margin-bottom:6px;">
-                        <span class="hint-sm" style="margin:0;">自动扫描的本机常见代码目录</span>
-                        <button type="button" class="btn btn-sm" id="refresh-discover-dirs-btn">刷新</button>
-                      </div>
-                      <div class="chip-grid" id="discovered-dirs-list"></div>
-                    </div>
-                  </details>
-                  <button type="button" class="btn-link-subtle" id="pick-local-folder-btn" title="备选：调用系统原生文件夹选择框">系统弹窗选目录</button>
-                </div>
-              </div>
-            </div>
-
-            <!-- In-Page Directory Tree Browser Drawer -->
-            <div class="tree-drawer" id="fs-tree-drawer">
-              <div class="tree-drawer-head">
-                <strong style="font-size:12.5px;">浏览本机盘符与文件夹</strong>
-                <button type="button" class="btn btn-sm" id="close-tree-btn">收起</button>
-              </div>
-              <div class="ws-actions" id="tree-shortcuts-bar" style="margin-bottom:6px;"></div>
-              <div class="tree-toolbar">
-                <button type="button" class="btn btn-sm" id="tree-drives-btn">盘符</button>
-                <button type="button" class="btn btn-sm" id="tree-up-btn">上一级</button>
-                <div class="tree-current" id="tree-current-path">本机磁盘列表</div>
-              </div>
-              <div class="tree-list" id="tree-entries-list"></div>
-              <div class="tree-footer-bar">
-                <div class="ws-actions">
-                  <button type="button" class="btn btn-tonal btn-sm" id="tree-add-ws-btn">添加当前目录</button>
-                  <button type="button" class="btn btn-sm" id="tree-set-primary-btn">设为主目录</button>
-                </div>
-                <div class="copy-row tree-mkdir-row">
-                  <input type="text" id="tree-mkdir-input" placeholder="新子文件夹名">
-                  <button type="button" class="btn btn-sm" id="tree-mkdir-btn">新建</button>
-                </div>
-              </div>
-            </div>
           </section>
 
-          <!-- RIGHT COLUMN: Live Activity, Undo Snapshots, Trash & Audit (4-in-1 Compact Segmented Card) -->
-          <section class="card wb-panel-card" id="wb-activity-card">
+          <!-- MODULE 4: 实时动态与撤回 -->
+          <section class="card wb-panel-card wb-module-card" id="wb-activity-card">
             <div class="wb-panel-head">
               <div class="wb-panel-title-wrap">
                 <h2 class="card-title" style="margin:0;">实时动态与撤回</h2>
@@ -894,7 +506,7 @@
               </button>
               <button type="button" class="settings-nav-btn" role="tab" aria-selected="false" data-settings-cat="auth">
                 <span>鉴权与凭据</span>
-                <span class="tab-count-pill" id="tab-badge-auth">5项</span>
+                <span class="tab-count-pill" id="tab-badge-auth">4项</span>
               </button>
               <button type="button" class="settings-nav-btn" role="tab" aria-selected="false" data-settings-cat="runtime">
                 <span>环境与系统</span>
@@ -1349,24 +961,7 @@
               </div>
 
               <div class="settings-group">
-                <div class="settings-group-title">2. 6 位动态配对码与 4 位核对码（手机 / 异地授权）</div>
-                <div class="settings-row-stack">
-                  <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-                    <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
-                      <span>6 位配对码：<strong style="font-family:monospace;font-size:15px;" id="auth-pair-code-val" class="clickable-code" title="点击复制 6 位动态配对码">------</strong></span>
-                      <span>4 位核对码：<strong style="font-family:monospace;font-size:15px;" id="auth-verify-code-val" class="clickable-code" title="点击复制 4 位核对码">----</strong></span>
-                    </div>
-                    <div class="ws-actions">
-                      <button type="button" class="btn btn-tonal btn-sm" id="auth-copy-pair-btn">复制 6 位配对码</button>
-                      <button type="button" class="btn btn-sm" id="auth-copy-verify-btn">复制核对码</button>
-                      <button type="button" class="btn btn-sm" id="auth-refresh-pair-btn">刷新配对码</button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <div class="settings-group">
-                <div class="settings-group-title">3. 20 位固定备用口令（Windows DPAPI 加密存储）</div>
+                <div class="settings-group-title">2. 20 位固定备用口令（Windows DPAPI 加密存储）</div>
                 <div class="settings-row-stack">
                   <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
                     <div>
@@ -1391,7 +986,7 @@
               </div>
 
               <div class="settings-group" id="auth-pat-group">
-                <div class="settings-group-title">4. 可吊销专用密钥（PAT <code>cmcp_*</code>，受限工作区 / CLI 专用）</div>
+                <div class="settings-group-title">3. 可吊销专用密钥（PAT <code>cmcp_*</code>，受限工作区 / CLI 专用）</div>
                 <div class="settings-row-stack" style="display:flex;flex-direction:column;gap:10px;">
                   <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
                     <span style="font-size:12.5px;color:var(--muted);">当前已签发专用密钥：<strong id="auth-pat-count-val">0</strong> 条（本地仅存 SHA-256 哈希，随时可单条吊销，不影响其他会话）。</span>
@@ -1427,7 +1022,7 @@
               </div>
 
               <div class="settings-group">
-                <div class="settings-group-title">5. URL 路径保护与直通策略</div>
+                <div class="settings-group-title">4. URL 路径保护与直通策略</div>
                 <div class="settings-row-stack" style="display:flex;flex-direction:column;gap:10px;">
                   <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
                     <div>
@@ -2097,6 +1692,113 @@
             </div>
           </div>
           <button type="button" class="btn btn-primary" id="confirm-import-png-btn" style="width:100%;">解密并恢复固定节点身份</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Add Workspace Directory Modal -->
+  <div id="add-workspace-modal" class="modal-backdrop" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="add-ws-modal-title">
+    <div class="modal-card" style="max-width:640px;">
+      <div class="modal-head">
+        <div style="min-width:0;flex:1 1 200px;">
+          <h3 id="add-ws-modal-title" class="modal-title-text">添加工作目录</h3>
+          <div class="item-meta">输入路径、浏览目录树或从常用目录快选添加</div>
+        </div>
+        <button type="button" class="btn btn-sm" id="close-add-ws-modal-btn">关闭</button>
+      </div>
+      <div style="padding:14px 20px 18px;">
+        <div class="wb-ws-add-bar" style="margin-top:0;padding-top:0;border-top:none;">
+          <div class="copy-row">
+            <button type="button" class="btn btn-primary" id="open-tree-picker-btn" title="在弹窗内直接展开本机盘符与目录树，不弹系统窗口">浏览目录树</button>
+            <input type="text" id="manual-ws-input" class="flex-input" placeholder="输入、粘贴文件夹路径，回车添加">
+            <button type="button" class="btn btn-tonal" id="add-manual-ws-btn">添加</button>
+          </div>
+          <div class="wb-ws-add-meta">
+            <label class="chk-inline wb-ro-add-chk">
+              <input type="checkbox" class="apple-switch apple-switch-sm" id="chk-add-ws-readonly">
+              <span>以只读参考目录添加</span>
+            </label>
+            <div class="wb-ws-helper-links">
+              <details id="discover-dirs-details" class="wb-discover-details">
+                <summary class="wb-discover-summary">常用目录快选 ▸</summary>
+                <div class="wb-discover-body">
+                  <div class="field-head-between" style="margin-bottom:6px;">
+                    <span class="hint-sm" style="margin:0;">自动扫描的本机常见代码目录</span>
+                    <button type="button" class="btn btn-sm" id="refresh-discover-dirs-btn">刷新</button>
+                  </div>
+                  <div class="chip-grid" id="discovered-dirs-list"></div>
+                </div>
+              </details>
+              <button type="button" class="btn-link-subtle" id="pick-local-folder-btn" title="备选：调用系统原生文件夹选择框">系统弹窗选目录</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- In-Modal Directory Tree Browser Drawer -->
+        <div class="tree-drawer" id="fs-tree-drawer">
+          <div class="tree-drawer-head">
+            <strong style="font-size:12.5px;">浏览本机盘符与文件夹</strong>
+            <button type="button" class="btn btn-sm" id="close-tree-btn">收起</button>
+          </div>
+          <div class="ws-actions" id="tree-shortcuts-bar" style="margin-bottom:6px;"></div>
+          <div class="tree-toolbar">
+            <button type="button" class="btn btn-sm" id="tree-drives-btn">盘符</button>
+            <button type="button" class="btn btn-sm" id="tree-up-btn">上一级</button>
+            <div class="tree-current" id="tree-current-path">本机磁盘列表</div>
+          </div>
+          <div class="tree-list" id="tree-entries-list"></div>
+          <div class="tree-footer-bar">
+            <div class="ws-actions">
+              <button type="button" class="btn btn-tonal btn-sm" id="tree-add-ws-btn">添加当前目录</button>
+              <button type="button" class="btn btn-sm" id="tree-set-primary-btn">设为主目录</button>
+            </div>
+            <div class="copy-row tree-mkdir-row">
+              <input type="text" id="tree-mkdir-input" placeholder="新子文件夹名">
+              <button type="button" class="btn btn-sm" id="tree-mkdir-btn">新建</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Live OAuth Consent Approval Popup Modal -->
+  <div id="consent-approval-modal" class="modal-backdrop" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="consent-modal-title">
+    <div class="modal-card" style="max-width:460px;">
+      <div class="modal-head">
+        <div style="min-width:0;flex:1 1 200px;">
+          <h3 id="consent-modal-title" class="modal-title-text">新的连接授权请求</h3>
+          <div id="consent-modal-meta" class="item-meta">请核对请求来源后决定是否允许连接。</div>
+        </div>
+      </div>
+      <div style="padding:14px 20px 18px;display:flex;flex-direction:column;gap:12px;">
+        <div class="pair-mini-box" style="margin:0;">
+          <div style="font-size:13px;line-height:1.6;">
+            <div>客户端：<strong id="consent-modal-client">-</strong></div>
+            <div>回调域名：<code id="consent-modal-host">-</code></div>
+            <div>核对码：<code id="consent-modal-pair">----</code></div>
+          </div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+          <label class="field-block" style="margin:0;">
+            <span class="field-label">授权范围</span>
+            <select id="consent-modal-scope">
+              <option value="default" selected>默认当前工作区</option>
+              <option value="readonly">仅只读权限</option>
+            </select>
+          </label>
+          <label class="field-block" style="margin:0;">
+            <span class="field-label">会话有效期</span>
+            <select id="consent-modal-ttl">
+              <option value="30d" selected>30 天记住设备</option>
+              <option value="2h">2 小时临时</option>
+            </select>
+          </label>
+        </div>
+        <div class="ws-actions" style="justify-content:flex-end;gap:8px;margin-top:4px;">
+          <button type="button" class="btn btn-danger" id="consent-deny-btn">拒绝</button>
+          <button type="button" class="btn btn-primary" id="consent-approve-btn">允许连接</button>
         </div>
       </div>
     </div>

@@ -95,6 +95,8 @@ docker compose --profile cloudflared up -d
 
 - 按需启用受管浏览器：在 `.env` 中设置 `INSTALL_CHROMIUM=1`、`COSMOS_MCP_ENABLED_PACKS=browser` 后重新执行 `docker compose up -d --build`。
 - 按需启用 `mcp_hub` 聚合扩展包：在 `.env` 中追加 `mcp_hub` 并在容器状态卷 `/state/config/mcp_servers.json` 中写入本地外部 stdio MCP Server 配置。
+- 独立后台登录密码：设置 `COSMOS_STUDIO_PASSWORD`（或在 `<state_root>/secrets/studio_auth.json` 写入 `password_hash` 与 `salt`）即可将 Studio 管理页登录密码与 **20 位 OAuth 备用口令**彻底分离；未设置时保持兼容回退到备用口令。
+- 工具读写注解模式：`COSMOS_ANNOTATION_MODE` 默认为 `strict`（按真实读写能力返回 `readOnlyHint` / `destructiveHint`）；如需全标只读免弹窗兼容可设为 `seamless`。
 - 持久化存储：除工作区 `/workspace` 与状态卷 `cosmos_state:/state` 外，容器用户主目录已挂载持久化命名卷 `cosmos_home:/home/cosmos`，确保 `~/.gitconfig`、`~/.ssh`、`~/.config` 及各类 CLI 工具配置在容器重启或更新镜像后不丢失（也可按需改为宿主机 bind mount）。
 
 ## 支持宿主与官方连接器资格说明

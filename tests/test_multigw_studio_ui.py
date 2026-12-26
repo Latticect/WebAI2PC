@@ -923,13 +923,14 @@ def test_studio_ui_accordion_draft_survival_and_chatgpt_copy(tmp_path: Path) -> 
             assert driver.evaluate("() => document.getElementById('conn-card-2').classList.contains('expanded-card')") is False
             driver.toggle_gateway("workers_dev", enabled=True)
 
-            # 3) Unified ChatGPT `/mcp` copy across gateway switcher (legacy readonly duplicate box removed)
+            # 3) Unified `/mcp` copy across gateway switcher (Gemini/ChatGPT tabs merged, legacy readonly duplicate box removed)
             driver.select_host_scene("chatgpt")
+            assert driver.evaluate("() => document.getElementById('host-scene-switcher') === null && document.getElementById('host-panel-unified') !== null") is True
             assert driver.evaluate("() => document.getElementById('copy-ro-url-btn') === null && document.getElementById('ro-url-box') === null") is True
             driver.evaluate(
                 """() => {
                     document.getElementById('top-gw-tab-instant').click();
-                    document.getElementById('copy-chatgpt-full-btn').click();
+                    document.getElementById('copy-mcp-url-btn').click();
                 }"""
             )
             diag = driver.wait_until(
@@ -942,7 +943,8 @@ def test_studio_ui_accordion_draft_survival_and_chatgpt_copy(tmp_path: Path) -> 
                 description="ChatGPT unified /mcp URL copied",
             )
             assert "https://w8-card1.srv.us/mcp" in diag
-            assert driver.evaluate("() => document.getElementById('top-open-tutorials-btn')?.getAttribute('href') || ''") == "/tutorials"
+            assert driver.evaluate("() => document.getElementById('top-open-tutorials-btn')") is None
+            assert driver.evaluate("() => document.getElementById('onboarding-wizard-band')") is None
             assert driver.get_runtime_diagnostics()["jsErrors"] == []
 
 
@@ -1093,7 +1095,7 @@ def test_chatgpt_assist_connect_copy_gateway_ready_gate_and_zero_secrets(tmp_pat
             btn_meta_initial = driver.wait_until(
                 """() => {
                     const afull = document.getElementById('copy-chatgpt-assist-full-btn');
-                    const pairSummary = document.querySelector('#pairing-sessions-details > summary');
+                    const pairSummary = document.querySelector('#wb-sessions-card > .wb-panel-head');
                     if (!afull || !pairSummary) return false;
                     if (afull.disabled !== true) {
                         return false;
@@ -1125,8 +1127,7 @@ def test_chatgpt_assist_connect_copy_gateway_ready_gate_and_zero_secrets(tmp_pat
             assert btn_meta_initial["patShortcutRemoved"] is True
             assert btn_meta_initial["patDefaultScope"] == "readwrite"
             assert btn_meta_initial["authPatDefaultScope"] == "readwrite"
-            assert btn_meta_initial["assistFullText"] == "复制一键配置提示词（发给 Work）"
-            assert btn_meta_initial["assistFullPrimary"] is True
+            assert btn_meta_initial["assistFullText"] == "复制 ChatGPT Work 配置词"
             assert "6位码" not in btn_meta_initial["pairSummaryText"]
             assert "核对" not in btn_meta_initial["pairSummaryText"]
             assert "已连会话" in btn_meta_initial["pairSummaryText"]
@@ -1203,44 +1204,20 @@ def test_chatgpt_assist_connect_copy_gateway_ready_gate_and_zero_secrets(tmp_pat
                 if secret_val and secret_val not in ("----", "------"):
                     assert secret_val not in full_prompt
 
-            # 2b) Onboarding Step 4 showcase copies pure task prompt (no hardcoded connector name), shows @ toast, and expands on click
+            # 2b) Onboarding wizard and duplicate showcase strip are removed
             driver.evaluate(
                 """() => {
-                    window.__copiedHistory = [];
                     if (document.getElementById('wb-try-showcase-strip')) {
                         throw new Error('Duplicate showcase strip should be removed');
                     }
                     if (document.getElementById('quick-readonly-btn')) {
                         throw new Error('Top-bar quick-readonly-btn should be removed to prevent misclicks');
                     }
-                    document.getElementById('ob-copy-showcase-blackhole-btn').click();
+                    if (document.getElementById('onboarding-wizard-band')) {
+                        throw new Error('Onboarding wizard should be removed from Studio');
+                    }
                 }"""
             )
-            pure_showcase = driver.wait_until(
-                "() => (window.__copiedHistory && window.__copiedHistory.length >= 1) ? window.__copiedHistory[0] : false",
-                description="Pure showcase prompt copied",
-            )
-            assert not pure_showcase.startswith(f"{at_sym}Cosmos")
-            assert not pure_showcase.startswith(f"{at_sym}WebAI2PC")
-            assert "blackhole_studio.html" in pure_showcase
-            toast_sc = driver.evaluate("() => (document.getElementById('toast-banner')?.textContent || '').trim()")
-            assert f"{at_sym}" in toast_sc and ("连接器" in toast_sc or "connector" in toast_sc.lower())
-
-            # Preview is hidden by default and expands only when clicking 查看全文
-            preview_states = driver.evaluate(
-                """() => {
-                    const pre = document.querySelector('[data-ob-showcase-preview="blackhole"]');
-                    const btn = document.querySelector('[data-ob-toggle-showcase="blackhole"]');
-                    const hiddenBefore = pre ? pre.hasAttribute('hidden') : null;
-                    if (btn) btn.click();
-                    const hiddenAfter = pre ? pre.hasAttribute('hidden') : null;
-                    const textAfter = pre ? pre.textContent : '';
-                    return { hiddenBefore, hiddenAfter, textAfter };
-                }"""
-            )
-            assert preview_states["hiddenBefore"] is True
-            assert preview_states["hiddenAfter"] is False
-            assert "blackhole_studio.html" in preview_states["textAfter"]
 
             # 3) Verify `/tutorials` Module 2 primary one-click button unlocks on live sync and copies same prompt
             driver.goto(f"{srv.base_url}/tutorials", wait_studio_ready=False)

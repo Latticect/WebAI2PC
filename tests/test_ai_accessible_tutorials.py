@@ -572,7 +572,6 @@ def test_tutorial_zero_divergence_and_overwrite_guard() -> None:
         REPO_ROOT / "docs/AI_SETUP_GUIDE.md",
         REPO_ROOT / "docs/en/AI_SETUP_GUIDE.md",
         REPO_ROOT / "src/cosmos_mcp/core/tutorials_catalog.py",
-        REPO_ROOT / "src/cosmos_mcp/studio/static/index.html",
         REPO_ROOT / "src/cosmos_mcp/studio/static/tutorials.html",
     ]
     no_browser_open_zh = (

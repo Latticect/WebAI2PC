@@ -526,8 +526,7 @@
       chip.style.display = cnt >= 1 ? "inline-flex" : "none";
     }
     if (!userToggledConnDrawer) {
-      var isChatgpt = activeHostScene === "chatgpt";
-      setConnDrawerOpen(cnt <= 0 || isChatgpt);
+      setConnDrawerOpen(true);
     }
     var dismissed = false;
     try {
@@ -543,14 +542,6 @@
         banner.style.display = "none";
         banner.classList.remove("just-connected");
       }
-    }
-    var gDet = $("gemini-https-guide-details");
-    var gSumTxt = $("gemini-guide-summary-text");
-    if (gDet && !userToggledGeminiGuide) {
-      gDet.open = cnt <= 0;
-    }
-    if (gSumTxt) {
-      gSumTxt.textContent = cnt >= 1 ? "Gemini 两步绑定说明（已连接成功）" : "Gemini 两步绑定说明";
     }
     prevAuthorizedCount = cnt;
   }
@@ -803,7 +794,7 @@
       tMode === "local" ? "尚未开启公网 HTTPS 连接通道" : "正在建立加密连接通道…";
     var displayMcp = isHttpsReady ? rawMcp : waitingText;
 
-    ["mcp-url-box", "chatgpt-full-url-box"].forEach(function (id) {
+    ["mcp-url-box"].forEach(function (id) {
       var box = $(id);
       if (box) {
         if (box.textContent !== displayMcp) box.textContent = displayMcp;
@@ -814,7 +805,6 @@
 
     [
       "copy-mcp-url-btn",
-      "copy-chatgpt-full-btn",
       "copy-chatgpt-assist-full-btn",
     ].forEach(function (btnId) {
       var b = $(btnId);
@@ -840,32 +830,28 @@
     }
 
     var localGuide = $("local-loopback-guide");
-    var geminiGuide = $("gemini-https-guide");
     var cardDesc = $("conn-card-desc");
     var copyMcpBtn = $("copy-mcp-url-btn");
 
     if (tMode === "local") {
       if (localGuide) localGuide.style.display = "block";
-      if (geminiGuide) geminiGuide.style.display = "none";
       if (cardDesc) {
         cardDesc.textContent = "当前未开启公网 HTTPS 通道，点击下方按钮或打开任一网关开关即可连接网页版 Gemini 与 ChatGPT。";
       }
     } else if (isHttpsReady) {
       if (localGuide) localGuide.style.display = "none";
-      if (geminiGuide) geminiGuide.style.display = "block";
       if (cardDesc) {
         cardDesc.textContent = "公网 HTTPS 连接地址已就绪，请复制对应地址填入网页版 Gemini 或网页版 ChatGPT。";
       }
       if (copyMcpBtn && !copyMcpBtn.hasAttribute("data-copying")) {
         copyMcpBtn.className = "btn btn-primary";
-        copyMcpBtn.textContent = "复制 Gemini 连接地址";
-        copyMcpBtn.setAttribute("data-orig", "复制 Gemini 连接地址");
+        copyMcpBtn.textContent = "复制连接地址";
+        copyMcpBtn.setAttribute("data-orig", "复制连接地址");
       }
     } else {
       if (localGuide) localGuide.style.display = "none";
-      if (geminiGuide) geminiGuide.style.display = "block";
       if (cardDesc) {
-        cardDesc.textContent = "正在建立加密连接通道，就绪后自动显示公网 HTTPS 地址（可先查看下方绑定步骤与操作守则）…";
+        cardDesc.textContent = "正在建立加密连接通道，就绪后自动显示公网 HTTPS 地址…";
       }
     }
 
@@ -2277,7 +2263,6 @@
     renderSkills(doc.skills || {});
     updateTabTelemetryBadges(doc);
     syncIpWorkingPose(doc);
-    if (typeof syncOnboardingWizard === "function") syncOnboardingWizard(doc);
     if ($("save-python-btn")) $("save-python-btn").classList.remove("is-dirty-unsaved");
     if ($("save-tool-prefix-btn")) $("save-tool-prefix-btn").classList.remove("is-dirty-unsaved");
   }
@@ -6290,10 +6275,9 @@
       });
     }
 
-    // Direct Click-to-Copy on URL Boxes & Pairing Code Pills (aligned with multi-gateway switcher)
+    // Direct Click-to-Copy on URL Box & Pairing Code Pills (aligned with multi-gateway switcher)
     [
       { boxId: "mcp-url-box", kind: "mcp" },
-      { boxId: "chatgpt-full-url-box", kind: "mcp" },
     ].forEach(function (item) {
       var el = $(item.boxId);
       if (!el) return;
@@ -6323,15 +6307,6 @@
       });
     }
 
-    if ($("gemini-https-guide-details")) {
-      var gSum = $("gemini-https-guide-details").querySelector("summary");
-      if (gSum) {
-        gSum.addEventListener("click", function () {
-          userToggledGeminiGuide = true;
-        });
-      }
-    }
-
     // Whole-Card Click & Keyboard Support on 4 Safety Mode Cards
     document.querySelectorAll("#safety-mode-cards .safety-card").forEach(function (card) {
       card.addEventListener("click", function (ev) {
@@ -6354,7 +6329,6 @@
     // Keyboard ArrowLeft / ArrowRight / Home / End on Tablists
     [
       { container: ".tabs-nav", item: ".tab-btn" },
-      { container: "#host-scene-switcher", item: ".host-seg-btn" },
       { container: ".card3-subtabs", item: ".card3-subtab-btn" },
       { container: ".skills-subtabs", item: ".skills-subtab-btn" },
     ].forEach(function (spec) {
@@ -6692,7 +6666,9 @@
           renderEndpointSecretControls(state.connection, d);
           updateTabTelemetryBadges(d);
           syncIpWorkingPose(d);
-          if (typeof syncOnboardingWizard === "function") syncOnboardingWizard(state);
+          if (typeof syncPendingConsentModal === "function") {
+            syncPendingConsentModal(d.pending_consents || []);
+          }
         })
         .catch(function () {
           setStatusIndicator("offline", "连接中断 · 本地服务未响应");
@@ -6705,533 +6681,6 @@
     });
     window.addEventListener("focus", pollOnce);
     void pollTimer;
-  }
-
-  /* ========================================================================
-     First-Entry 3-Step Onboarding Wizard Controller
-     ======================================================================== */
-  var obState = {
-    step: 1,
-    host: "gemini",
-    hasCf: false,
-    hasVps: false,
-    activeRoute: "instant",
-    vpsSubmode: "vps",
-    manualOpen: false,
-    prevSessions: 0,
-  };
-
-  function isOnboardingDismissed() {
-    try {
-      return localStorage.getItem("webai2pc_onboarding_done") === "1";
-    } catch (e) {
-      return false;
-    }
-  }
-
-  function setOnboardingDismissed(val) {
-    try {
-      if (val) localStorage.setItem("webai2pc_onboarding_done", "1");
-      else localStorage.removeItem("webai2pc_onboarding_done");
-    } catch (e) {}
-  }
-
-  function computeObRoute() {
-    if (obState.hasCf && obState.hasVps) {
-      if (obState.activeRoute !== "cloudflare" && obState.activeRoute !== "self_hosted") {
-        obState.activeRoute = "cloudflare";
-      }
-      return obState.activeRoute;
-    }
-    if (obState.hasCf) {
-      obState.activeRoute = "cloudflare";
-      return "cloudflare";
-    }
-    if (obState.hasVps) {
-      obState.activeRoute = "self_hosted";
-      return "self_hosted";
-    }
-    obState.activeRoute = "instant";
-    return "instant";
-  }
-
-  function setObStep(stepNum) {
-    var s = stepNum === 2 ? 2 : stepNum === 3 ? 3 : stepNum === 4 ? 4 : 1;
-    obState.step = s;
-    [1, 2, 3, 4].forEach(function (n) {
-      var tab = $("ob-step-tab-" + n);
-      var pane = $("ob-pane-" + n);
-      var numEl = $("ob-step-num-" + n);
-      if (tab) {
-        tab.classList.toggle("active", n === s);
-        tab.classList.toggle("done", n < s);
-        tab.setAttribute("aria-selected", n === s ? "true" : "false");
-      }
-      if (numEl) {
-        numEl.textContent = n < s ? "✓" : String(n);
-      }
-      if (pane) {
-        pane.classList.toggle("active", n === s);
-      }
-    });
-    renderObDynamicState();
-    if (window.WebAI2PCI18n && window.WebAI2PCI18n.getLang() === "en") {
-      window.WebAI2PCI18n.apply("en");
-    }
-  }
-
-  function getObTargetUrl() {
-    var conn = (state && state.connection) || state || {};
-    var gws = conn.gateways || state.gateways || {};
-    var route = computeObRoute();
-    var gwKey = route === "cloudflare" ? "workers_dev" : route === "self_hosted" ? "self_hosted" : "instant";
-    var gwObj = gws[gwKey] || {};
-    var isGwReady = Boolean(
-      gwObj &&
-        (gwObj.ready || (gwObj.status === "ready" && gwObj.public_https_ready !== false)) &&
-        gwObj.mcp_url
-    );
-    var baseMcp = "";
-    if (isGwReady) {
-      baseMcp = gwObj.mcp_url;
-    } else if (conn.public_https_ready && conn.mcp_url) {
-      baseMcp = conn.mcp_url;
-    }
-    return {
-      ready: Boolean(baseMcp && /^https:\/\//i.test(baseMcp)),
-      gwReady: isGwReady,
-      url: baseMcp,
-      mcpUrl: baseMcp,
-      route: route,
-    };
-  }
-
-  function renderObDynamicState() {
-    var band = $("onboarding-wizard-band");
-    if (!band || band.style.display === "none") return;
-
-    // Sync Step 1 Language buttons
-    var curLang = (window.WebAI2PCI18n && window.WebAI2PCI18n.getLang()) || "zh";
-    document.querySelectorAll("#ob-lang-group [data-ob-lang]").forEach(function (b) {
-      b.classList.toggle("active", b.getAttribute("data-ob-lang") === curLang);
-    });
-
-    // Sync Step 1 Host cards
-    document.querySelectorAll("#ob-host-group [data-ob-host]").forEach(function (b) {
-      b.classList.toggle("active", b.getAttribute("data-ob-host") === obState.host);
-    });
-
-    // Sync Step 1 Resource checkboxes & route summary
-    if ($("ob-lbl-has-cf")) $("ob-lbl-has-cf").classList.toggle("checked", obState.hasCf);
-    if ($("ob-lbl-has-vps")) $("ob-lbl-has-vps").classList.toggle("checked", obState.hasVps);
-    var route = computeObRoute();
-    var sumTxt = $("ob-route-summary-text");
-    if (sumTxt) {
-      if (obState.hasCf && obState.hasVps) {
-        sumTxt.textContent = "已勾选两项资源：下一步默认优先使用更省心的「Cloudflare 3 秒固定网关」（443 WSS TLS + 256-bit 隧道密钥 + API 令牌即刻销毁），也可一键切到自有服务器（Caddy TLS 1.3 自有终结）。";
-      } else if (obState.hasCf) {
-        sumTxt.textContent = "已选 Cloudflare 账号：下一步将引导你 3 秒自动部署终身固定网址（*.workers.dev，443 WSS TLS + 256-bit 隧道密钥 + API 令牌即刻销毁）。";
-      } else if (obState.hasVps) {
-        sumTxt.textContent = "已选自有云服务器 / 域名：下一步将引导你一键部署 24h 主站（Caddy TLS 1.3 自有终结 + 256-bit WSS / SSHv2）或绑定自有 HTTPS 域名。";
-      } else {
-        sumTxt.textContent = "未勾选额外资源：默认调用系统内置 OpenSSH 免登录直连（本机 Ed25519 密钥 + SSHv2 / HTTPS 加密），零注册直接生成固定连接网址。";
-      }
-    }
-
-    // Step 2: Dual route switcher & setup boxes
-    if ($("ob-dual-route-bar")) {
-      $("ob-dual-route-bar").style.display = obState.hasCf && obState.hasVps ? "flex" : "none";
-    }
-    document.querySelectorAll("#ob-dual-route-bar [data-ob-route]").forEach(function (b) {
-      b.classList.toggle("active", b.getAttribute("data-ob-route") === route);
-    });
-    if ($("ob-gw-box-cloudflare")) {
-      $("ob-gw-box-cloudflare").style.display = route === "cloudflare" ? "block" : "none";
-    }
-    if ($("ob-gw-box-vps")) {
-      $("ob-gw-box-vps").style.display = route === "self_hosted" ? "block" : "none";
-    }
-    if ($("ob-vps-ip-row")) $("ob-vps-ip-row").style.display = obState.vpsSubmode === "vps" ? "flex" : "none";
-    if ($("ob-vps-domain-row")) $("ob-vps-domain-row").style.display = obState.vpsSubmode === "domain" ? "flex" : "none";
-    document.querySelectorAll("[data-ob-vps-mode]").forEach(function (b) {
-      b.classList.toggle("active", b.getAttribute("data-ob-vps-mode") === obState.vpsSubmode);
-    });
-
-    // Sync Cloudflare prefilled template link if available
-    var conn = (state && state.connection) || {};
-    var cfTpl = conn.cloudflare_token_template_url || state.cloudflare_token_template_url || "";
-    if (cfTpl && $("ob-open-cf-tpl-btn")) {
-      $("ob-open-cf-tpl-btn").href = cfTpl;
-    }
-
-    // Step 2: URL & Host action buttons
-    var tInfo = getObTargetUrl();
-    if ($("ob-url-badge")) {
-      $("ob-url-badge").textContent = obState.host === "chatgpt" ? "ChatGPT MCP" : "Gemini MCP";
-    }
-    if ($("ob-target-url-box")) {
-      $("ob-target-url-box").textContent = tInfo.ready
-        ? tInfo.url
-        : route === "cloudflare" && !tInfo.gwReady
-        ? "请先完成上方 Cloudflare 3 秒部署以生成固定网址…"
-        : route === "self_hosted" && !tInfo.gwReady
-        ? "请先完成上方云服务器或固定域名配置…"
-        : "正在建立加密连接通道…";
-    }
-    var mainBtn = $("ob-copy-and-open-btn");
-    if (mainBtn) {
-      mainBtn.disabled = !tInfo.ready;
-      mainBtn.textContent =
-        obState.host === "chatgpt" ? "复制地址并打开 ChatGPT 插件页" : "复制地址并打开 Gemini 连接器";
-    }
-    if ($("ob-only-copy-url-btn")) {
-      $("ob-only-copy-url-btn").disabled = !tInfo.ready;
-    }
-    if ($("ob-steps-gemini")) $("ob-steps-gemini").style.display = obState.host === "gemini" ? "flex" : "none";
-    if ($("ob-steps-chatgpt")) $("ob-steps-chatgpt").style.display = obState.host === "chatgpt" ? "flex" : "none";
-
-    var dynCode = conn.dynamic_pair_code || state.dynamic_pair_code || "------";
-    if ($("ob-pair-code-inline")) $("ob-pair-code-inline").textContent = dynCode;
-
-    var sessArr = conn.authorized_sessions || state.authorized_sessions || [];
-    var sessCnt = typeof conn.authorized_sessions_count === "number" ? conn.authorized_sessions_count : sessArr.length;
-    var stBox = $("ob-live-conn-status");
-    var stTxt = $("ob-conn-status-text");
-    if (stBox && stTxt) {
-      if (sessCnt >= 1) {
-        stBox.classList.add("connected");
-        stTxt.textContent = "已检测到网页端授权成功（已连 " + sessCnt + " 个会话）！请继续第 3 步发送首句测试词。";
-      } else {
-        stBox.classList.remove("connected");
-        stTxt.textContent = "正在等待网页端完成授权连接（点完允许后此处会自动变绿打勾）…";
-      }
-    }
-
-    // Step 3: Primary workspace & wake prompt
-    var ws = (state && state.workspaces) || {};
-    var pri = ws.primary || (ws.roots && ws.roots[0]) || "";
-    if ($("ob-primary-ws-box")) $("ob-primary-ws-box").textContent = pri || "(默认工作区)";
-    var pfx = typeof getEffectiveToolPrefix === "function" ? getEffectiveToolPrefix() : "pc";
-    var wakeStr =
-      obState.host === "chatgpt"
-        ? "@WebAI2PC 请调用 " + pfx + "_get_status 查看我的电脑状态与工作目录"
-        : buildWakeTestPrompt();
-    if ($("ob-wake-preview-code")) $("ob-wake-preview-code").textContent = wakeStr;
-
-    if (window.WebAI2PCI18n && window.WebAI2PCI18n.getLang() === "en") {
-      window.WebAI2PCI18n.apply("en");
-    }
-  }
-
-  function syncOnboardingWizard(doc) {
-    var band = $("onboarding-wizard-band");
-    if (!band) return;
-    var conn = (doc && doc.connection) || doc || {};
-    var sessArr = conn.authorized_sessions || (doc && doc.authorized_sessions) || [];
-    var sessCnt =
-      typeof conn.authorized_sessions_count === "number"
-        ? conn.authorized_sessions_count
-        : typeof (doc && doc.authorized_sessions_count) === "number"
-        ? doc.authorized_sessions_count
-        : sessArr.length;
-    var rec = (doc && doc.recovery) || (state && state.recovery) || {};
-    var auditCnt = Array.isArray(rec.audit_events) ? rec.audit_events.length : 0;
-
-    // Auto-show when 0 sessions (true first-time setup) and not dismissed, OR when manually opened
-    var shouldShow = obState.manualOpen || (!isOnboardingDismissed() && sessCnt <= 0);
-    // Keep open if already visible and user just connected their 1st session (advance to Step 3!)
-    if (band.style.display !== "none" && !isOnboardingDismissed()) {
-      shouldShow = true;
-      if (obState.prevSessions === 0 && sessCnt >= 1 && obState.step === 2) {
-        setObStep(3);
-        showToast("已检测到网页端授权成功！请复制第 3 步首句测试词发送验证。", false);
-      }
-      // Auto-advance to Step 4 (Live 3D Demos) once first tool call arrives while on Step 3
-      if (sessCnt >= 1 && auditCnt >= 1 && !obState.manualOpen && obState.step === 3) {
-        setObStep(4);
-        showToast("首句调用已跑通！现在可以直接选一个下面的一句话案例体验。", false);
-        obState.prevSessions = sessCnt;
-        return;
-      }
-    }
-    obState.prevSessions = sessCnt;
-    band.style.display = shouldShow ? "block" : "none";
-    if (shouldShow) {
-      renderObDynamicState();
-    }
-  }
-
-  var OB_SHOWCASE_PROMPTS = {
-    blackhole: "在当前工作区写一个纯离线单文件 blackhole_studio.html，用原生 WebGL2（GLSL 300）实时光线步进渲染带发光吸积盘和引力透镜效果的黑洞；加上左键旋转、滚轮缩放，右侧做一个简洁的中文半透明控制面板，支持切换「俯瞰盘面 / 掠过视界 / 穿越光环」三组电影机位，以及黑洞质量、自旋、吸积盘亮度、时间流速四个实时滑块，写完后本地启动检查确认零报错。",
-    holo: "在当前工作区写一个纯离线单文件 gemini_holo_cards.html，用原生 WebGL2 和程序化 Canvas 做出 3 张带薄膜干涉金属反光的 3D 全息典藏卡，主题为 Gemini 4 的 06 C（Carbon）、01 H（Hydrogen）、10 Ne（Neon）；支持鼠标悬停弹簧 3D 倾角与视差、点击 180° 翻转看背面、顶部切换「一字排开 / 聚焦单卡」以及三档色温环境光，不依赖任何外部图片和 CDN，写完后帮我本地打开验收。",
-    canyon: "在当前工作区新建 neon_canyon 目录，按多文件工程结构（index.html、styles.css、terrain.js、audio.js、game.js）写一个纯离线原生 WebGL2 3D 低空飞行游戏「霓虹峡谷低空飞行」：合成波落日与霓虹线框峡谷、穿越空中能量光环触发加速与连击、躲避赤红能量柱与峡谷绝壁，用 Web Audio 实时合成引擎和穿环音效，支持 WASD/方向键与鼠标自动切换、顶部显示得分/最高分/连击/空速/FPS 与暂停重开按钮，写完后本地运行验收无控制台报错。"
-  };
-
-  function bindOnboardingEvents() {
-    var band = $("onboarding-wizard-band");
-    if (!band) return;
-
-    // Auto-preselect browser language if user hasn't explicitly chosen yet
-    try {
-      if (!localStorage.getItem("webai2pc_lang") && /^en\b/i.test(navigator.language || "")) {
-        if (window.WebAI2PCI18n) window.WebAI2PCI18n.setLang("en");
-      }
-    } catch (e) {}
-
-    // Stepper tab clicks
-    [1, 2, 3, 4].forEach(function (n) {
-      var tab = $("ob-step-tab-" + n);
-      if (tab) {
-        tab.addEventListener("click", function () {
-          setObStep(n);
-        });
-      }
-    });
-
-    // Open / Dismiss wizard
-    if ($("open-onboarding-btn")) {
-      $("open-onboarding-btn").addEventListener("click", function () {
-        obState.manualOpen = true;
-        band.style.display = "block";
-        setObStep(1);
-        window.scrollTo({ top: 0, behavior: "smooth" });
-      });
-    }
-    function closeWizard() {
-      obState.manualOpen = false;
-      setOnboardingDismissed(true);
-      band.style.display = "none";
-    }
-    if ($("ob-dismiss-btn")) $("ob-dismiss-btn").addEventListener("click", closeWizard);
-    if ($("ob-skip-to-console-btn")) $("ob-skip-to-console-btn").addEventListener("click", closeWizard);
-    if ($("ob-finish-btn")) $("ob-finish-btn").addEventListener("click", closeWizard);
-
-    // Copy AI Setup Guide prompt
-    if ($("ob-copy-ai-guide-btn")) {
-      $("ob-copy-ai-guide-btn").addEventListener("click", function () {
-        var isEn = window.WebAI2PCI18n && window.WebAI2PCI18n.getLang() === "en";
-        var guidePrompt = isEn
-          ? "Please act as my WebAI2PC setup wizard. Read https://raw.githubusercontent.com/cosmosomo/WebAI2PC/main/docs/en/AI_SETUP_GUIDE.md and guide me step-by-step (one short step at a time) to connect my local PC console (http://127.0.0.1:8096/) to Web Gemini or Web ChatGPT."
-          : "请做我的 WebAI2PC 配置向导，先读取官方配置教程 https://raw.githubusercontent.com/cosmosomo/WebAI2PC/main/docs/AI_SETUP_GUIDE.md ，每次只教当前这一步，带我把本地控制台（http://127.0.0.1:8096/）连上网页版 Gemini 或 ChatGPT。";
-        copyText(guidePrompt, $("ob-copy-ai-guide-btn"));
-        showToast(isEn ? "Copied AI setup guide prompt!" : "已复制 AI 陪配提示词，直接粘贴给任意网页 AI 即可", false);
-      });
-    }
-
-    // Step 1: Language choice
-    document.querySelectorAll("#ob-lang-group [data-ob-lang]").forEach(function (btn) {
-      btn.addEventListener("click", function () {
-        var l = btn.getAttribute("data-ob-lang") === "en" ? "en" : "zh";
-        if (window.WebAI2PCI18n) window.WebAI2PCI18n.setLang(l);
-        renderObDynamicState();
-      });
-    });
-
-    // Step 1: Host choice + sync main workbench host switcher
-    document.querySelectorAll("#ob-host-group [data-ob-host]").forEach(function (btn) {
-      btn.addEventListener("click", function () {
-        var h = btn.getAttribute("data-ob-host") === "chatgpt" ? "chatgpt" : "gemini";
-        obState.host = h;
-        if (typeof switchHostScene === "function") switchHostScene(h);
-        renderObDynamicState();
-      });
-    });
-
-    // Step 1: Resource checkboxes
-    if ($("ob-chk-has-cf")) {
-      $("ob-chk-has-cf").addEventListener("change", function () {
-        obState.hasCf = Boolean($("ob-chk-has-cf").checked);
-        if (obState.hasCf) obState.activeRoute = "cloudflare";
-        renderObDynamicState();
-      });
-    }
-    if ($("ob-chk-has-vps")) {
-      $("ob-chk-has-vps").addEventListener("change", function () {
-        obState.hasVps = Boolean($("ob-chk-has-vps").checked);
-        if (obState.hasVps && !obState.hasCf) obState.activeRoute = "self_hosted";
-        renderObDynamicState();
-      });
-    }
-
-    // Step navigation buttons
-    if ($("ob-next-to-2-btn")) {
-      $("ob-next-to-2-btn").addEventListener("click", function () {
-        var route = computeObRoute();
-        if (route === "instant" && $("activate-card1-btn")) {
-          var conn = (state && state.connection) || {};
-          if (!conn.public_https_ready) $("activate-card1-btn").click();
-        }
-        setObStep(2);
-      });
-    }
-    if ($("ob-back-to-1-btn")) {
-      $("ob-back-to-1-btn").addEventListener("click", function () { setObStep(1); });
-    }
-    if ($("ob-next-to-3-btn")) {
-      $("ob-next-to-3-btn").addEventListener("click", function () { setObStep(3); });
-    }
-    if ($("ob-back-to-2-btn")) {
-      $("ob-back-to-2-btn").addEventListener("click", function () { setObStep(2); });
-    }
-    if ($("ob-next-to-4-btn")) {
-      $("ob-next-to-4-btn").addEventListener("click", function () { setObStep(4); });
-    }
-    if ($("ob-back-to-3-btn")) {
-      $("ob-back-to-3-btn").addEventListener("click", function () { setObStep(3); });
-    }
-
-    // Step 4: One-shot 3D showcase cards copy & preview toggle
-    document.querySelectorAll("[data-ob-copy-showcase]").forEach(function (btn) {
-      btn.addEventListener("click", function () {
-        var key = btn.getAttribute("data-ob-copy-showcase");
-        var promptTxt = OB_SHOWCASE_PROMPTS[key];
-        if (!promptTxt) return;
-        copyText(promptTxt, btn);
-        var isEn = window.WebAI2PCI18n && window.WebAI2PCI18n.getLang() === "en";
-        showToast(
-          isEn
-            ? "Prompt copied! Type @ in chat to select your connector, then paste and send."
-            : "已复制提示词！在对话框输入 @ 选中你的连接器，粘贴发送即可体验。",
-          false
-        );
-      });
-    });
-    document.querySelectorAll("[data-ob-toggle-showcase]").forEach(function (btn) {
-      btn.addEventListener("click", function () {
-        var key = btn.getAttribute("data-ob-toggle-showcase");
-        var pre = document.querySelector('[data-ob-showcase-preview="' + key + '"]');
-        if (!pre) return;
-        var isHidden = pre.hasAttribute("hidden");
-        var isEn = window.WebAI2PCI18n && window.WebAI2PCI18n.getLang() === "en";
-        if (isHidden) {
-          pre.textContent = OB_SHOWCASE_PROMPTS[key] || "";
-          pre.removeAttribute("hidden");
-          btn.setAttribute("aria-expanded", "true");
-          btn.textContent = isEn ? "Hide Prompt" : "收起全文";
-        } else {
-          pre.setAttribute("hidden", "");
-          btn.setAttribute("aria-expanded", "false");
-          btn.textContent = isEn ? "View Prompt" : "查看全文";
-        }
-      });
-    });
-
-    // Step 2: Dual route switcher & VPS submode
-    document.querySelectorAll("#ob-dual-route-bar [data-ob-route]").forEach(function (btn) {
-      btn.addEventListener("click", function () {
-        obState.activeRoute = btn.getAttribute("data-ob-route") === "self_hosted" ? "self_hosted" : "cloudflare";
-        renderObDynamicState();
-      });
-    });
-    document.querySelectorAll("[data-ob-vps-mode]").forEach(function (btn) {
-      btn.addEventListener("click", function () {
-        obState.vpsSubmode = btn.getAttribute("data-ob-vps-mode") === "domain" ? "domain" : "vps";
-        renderObDynamicState();
-      });
-    });
-
-    // Step 2: Delegate Cloudflare deploy to existing #deploy-cf-workers-btn
-    if ($("ob-deploy-cf-btn")) {
-      $("ob-deploy-cf-btn").addEventListener("click", function () {
-        var tok = $("ob-cf-token-input") ? $("ob-cf-token-input").value.trim() : "";
-        var dom = $("ob-cf-domain-input") ? $("ob-cf-domain-input").value.trim() : "";
-        if ($("cf-api-token-input")) $("cf-api-token-input").value = tok;
-        if ($("cf-custom-domain-input")) $("cf-custom-domain-input").value = dom;
-        if ($("deploy-cf-workers-btn")) $("deploy-cf-workers-btn").click();
-        if ($("ob-cf-token-input")) $("ob-cf-token-input").value = "";
-      });
-    }
-
-    // Step 2: Delegate VPS / Custom Domain to existing settings handlers
-    if ($("ob-deploy-vps-btn")) {
-      $("ob-deploy-vps-btn").addEventListener("click", function () {
-        var ip = $("ob-vps-ip-input") ? $("ob-vps-ip-input").value.trim() : "";
-        var pw = $("ob-vps-pw-input") ? $("ob-vps-pw-input").value : "";
-        if ($("vps-prov-host-input")) $("vps-prov-host-input").value = ip;
-        if ($("vps-prov-pw-input")) $("vps-prov-pw-input").value = pw;
-        if (!pw && $("chk-vps-use-ssh-key")) $("chk-vps-use-ssh-key").checked = true;
-        if ($("vps-provision-btn")) $("vps-provision-btn").click();
-      });
-    }
-    if ($("ob-save-domain-btn")) {
-      $("ob-save-domain-btn").addEventListener("click", function () {
-        var u = $("ob-custom-domain-url-input") ? $("ob-custom-domain-url-input").value.trim() : "";
-        if (!u) return showToast("请输入完整的 HTTPS 域名地址", true);
-        apiFetch("/api/studio/connection", {
-          method: "POST",
-          body: {
-            action: "save_gateway_config",
-            gateway_id: "self_hosted",
-            submode: "custom",
-            public_url: u,
-            enabled: true,
-          },
-        }).then(function (d) {
-          if (!d.ok) return showToast(d.error || "保存域名失败", true);
-          renderAll(d);
-          showToast("自有固定域名网关已启用", false);
-        });
-      });
-    }
-
-    // Step 2: Copy & Open Host
-    if ($("ob-copy-and-open-btn")) {
-      $("ob-copy-and-open-btn").addEventListener("click", function () {
-        var tInfo = getObTargetUrl();
-        if (!tInfo.ready) return;
-        copyText(tInfo.url, $("ob-copy-and-open-btn"));
-        if (obState.host === "chatgpt") {
-          window.open("https://chatgpt.com/plugins", "_blank", "noopener,noreferrer");
-        } else {
-          probeAndOpenGeminiConnectors();
-        }
-      });
-    }
-    if ($("ob-only-copy-url-btn")) {
-      $("ob-only-copy-url-btn").addEventListener("click", function () {
-        var tInfo = getObTargetUrl();
-        if (tInfo.ready) copyText(tInfo.url, $("ob-only-copy-url-btn"));
-      });
-    }
-    if ($("ob-target-url-box")) {
-      $("ob-target-url-box").addEventListener("click", function () {
-        var tInfo = getObTargetUrl();
-        if (tInfo.ready) copyText(tInfo.url, $("ob-only-copy-url-btn"));
-      });
-    }
-    if ($("ob-copy-cgpt-work-btn")) {
-      $("ob-copy-cgpt-work-btn").addEventListener("click", function () {
-        var tInfo = getObTargetUrl();
-        var btnTarget = $("copy-chatgpt-assist-full-btn");
-        if (btnTarget && !btnTarget.disabled) {
-          btnTarget.click();
-        } else if (tInfo.ready) {
-          copyText(tInfo.url, $("ob-copy-cgpt-work-btn"));
-        }
-      });
-    }
-
-    // Step 3: Pick folder & Copy wake / skill
-    if ($("ob-pick-folder-btn")) {
-      $("ob-pick-folder-btn").addEventListener("click", function () {
-        if ($("pick-local-folder-btn")) $("pick-local-folder-btn").click();
-      });
-    }
-    if ($("ob-copy-wake-btn")) {
-      $("ob-copy-wake-btn").addEventListener("click", function () {
-        var codeEl = $("ob-wake-preview-code");
-        if (codeEl) {
-          copyText(codeEl.textContent, $("ob-copy-wake-btn"));
-          showToast("已复制首句测试词，去网页聊天框发送即可验证", false);
-        }
-      });
-    }
-    if ($("ob-copy-skill-btn")) {
-      $("ob-copy-skill-btn").addEventListener("click", function () {
-        var targetSkillBtn = obState.host === "chatgpt" ? $("copy-chatgpt-skill-btn") : $("copy-wake-skill-btn");
-        if (targetSkillBtn) targetSkillBtn.click();
-      });
-    }
   }
 
   var DEFAULT_MINDBOARD_POLICY_UI = {
@@ -8520,11 +7969,120 @@
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-lang"] });
   }
 
+  var activeConsentRef = "";
+  var dismissedConsentRefs = {};
+
+  function syncPendingConsentModal(list) {
+    var modal = $("consent-approval-modal");
+    if (!modal) return;
+    var arr = Array.isArray(list) ? list : [];
+    var nextItem = null;
+    for (var i = 0; i < arr.length; i++) {
+      var it = arr[i];
+      if (it && it.ticket_ref && !dismissedConsentRefs[it.ticket_ref]) {
+        nextItem = it;
+        break;
+      }
+    }
+    if (!nextItem) {
+      activeConsentRef = "";
+      modal.style.display = "none";
+      return;
+    }
+    if (activeConsentRef === nextItem.ticket_ref && modal.style.display === "flex") {
+      return;
+    }
+    activeConsentRef = nextItem.ticket_ref;
+    if ($("consent-modal-client")) $("consent-modal-client").textContent = nextItem.client_name || "AI 客户端";
+    if ($("consent-modal-host")) $("consent-modal-host").textContent = nextItem.redirect_host || "-";
+    if ($("consent-modal-pair")) $("consent-modal-pair").textContent = nextItem.pair_code || "----";
+    if ($("consent-modal-scope")) {
+      $("consent-modal-scope").value = nextItem.is_readonly_resource
+        ? "readonly"
+        : (nextItem.selected_scope === "readonly" ? "readonly" : "default");
+    }
+    if ($("consent-modal-ttl")) {
+      $("consent-modal-ttl").value = nextItem.selected_ttl === "2h" ? "2h" : "30d";
+    }
+    modal.style.display = "flex";
+  }
+
+  function bindConsentApprovalModal() {
+    var approveBtn = $("consent-approve-btn");
+    var denyBtn = $("consent-deny-btn");
+    function sendDecision(decision) {
+      if (!activeConsentRef) return;
+      var ref = activeConsentRef;
+      if (approveBtn) approveBtn.disabled = true;
+      if (denyBtn) denyBtn.disabled = true;
+      apiFetch("/api/studio/consent/decision", {
+        method: "POST",
+        body: {
+          ticket_ref: ref,
+          decision: decision,
+          grant_scope: ($("consent-modal-scope") && $("consent-modal-scope").value) || "default",
+          session_ttl: ($("consent-modal-ttl") && $("consent-modal-ttl").value) || "30d",
+        },
+      })
+        .then(function (res) {
+          dismissedConsentRefs[ref] = true;
+          activeConsentRef = "";
+          if ($("consent-approval-modal")) $("consent-approval-modal").style.display = "none";
+          if (res && res.ok) {
+            showToast(res.message || (decision === "allow" ? "已允许连接" : "已拒绝连接"), false);
+          } else {
+            showToast((res && res.error) || (res && res.message) || "处理授权请求失败", true);
+          }
+          syncPendingConsentModal((res && res.pending_consents) || []);
+        })
+        .catch(function () {
+          showToast("网络异常，无法提交审批结果", true);
+        })
+        .finally(function () {
+          if (approveBtn) approveBtn.disabled = false;
+          if (denyBtn) denyBtn.disabled = false;
+        });
+    }
+    if (approveBtn) approveBtn.addEventListener("click", function () { sendDecision("allow"); });
+    if (denyBtn) denyBtn.addEventListener("click", function () { sendDecision("deny"); });
+  }
+
+  function bindAddWorkspaceModal() {
+    var modal = $("add-workspace-modal");
+    var openBtn = $("open-add-ws-modal-btn");
+    var closeBtn = $("close-add-ws-modal-btn");
+    if (!modal) return;
+    function openModal() {
+      modal.style.display = "flex";
+      var inp = $("manual-ws-input");
+      if (inp) {
+        try { inp.focus({ preventScroll: true }); } catch (e) { inp.focus(); }
+      }
+    }
+    function closeModal() {
+      modal.style.display = "none";
+    }
+    if (openBtn) openBtn.addEventListener("click", openModal);
+    if (closeBtn) closeBtn.addEventListener("click", closeModal);
+    modal.addEventListener("click", function (ev) {
+      if (ev.target === modal) closeModal();
+    });
+    document.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape" && modal.style.display === "flex") closeModal();
+    });
+  }
+
   function boot() {
     registerConnCheckI18n();
     bindConnCheckLangObserver();
     initTheme();
-    bindOnboardingEvents();
+    bindAddWorkspaceModal();
+    bindConsentApprovalModal();
+    try {
+      if (!localStorage.getItem("webai2pc_lang") && /^en\b/i.test(navigator.language || "")) {
+        if (window.WebAI2PCI18n) window.WebAI2PCI18n.setLang("en");
+      }
+    } catch (e) {}
     var bootEl = $("studio-boot-data");
     if (bootEl && bootEl.textContent) {
       try {
@@ -8533,15 +8091,11 @@
       } catch (e) {}
     }
     bindEvents();
-    // Honor URL hash #settings/<category> or #onboarding on initial load
+    // Honor URL hash #settings/<category> on initial load
     var h = String(window.location.hash || "");
     if (h.indexOf("#settings") === 0) {
       var parts = h.split("/");
       openSettings(parts[1] || "gateways");
-    } else if (h === "#onboarding") {
-      obState.manualOpen = true;
-      if ($("onboarding-wizard-band")) $("onboarding-wizard-band").style.display = "block";
-      setObStep(1);
     }
   }
 
