@@ -2,6 +2,25 @@
 
 本项目遵循语义化版本号（Semantic Versioning）规范。
 
+## [1.3.2] - 2026-12-26
+
+清理 `/consent` 授权页面残余入口、修复审批状态轮询被 CSP 拦截的问题、加固 Studio 后台一键授权鉴权，并将启动脚本管理面板与 GitHub 拉取覆盖更新迁入 Python CLI。
+
+### 变更与修复（Changed & Fixed）
+- **`/consent` 授权页面清理与后端防绕过**：
+  - 移除 `/consent` 页面中的 6 位动态配对码输入框、本页「一键允许连接」按钮以及「授权权限范围 / 会话有效期」单选区，仅保留管理后台审批等待提示、4 位核对码（仅核对）、20 位固定备用口令折叠区与拒绝按钮；
+  - 后端 `POST /consent` 禁用 `auth_mode="local_bridge"`、`pair_code` / `dynamic_code` 及纯数字 6 位码，仅接受后台审批（`studio_approval`）或 20 位固定备用口令。
+- **修复 `/consent/status` 轮询被 CSP 拦截**：
+  - `_build_consent_csp()` 补充 `connect-src 'self'`，解决后台审批完成后授权页未自动跳转的问题；
+  - `/consent` 改为进页面立即轮询一次，并每 `1.5s` 轮询一次自动完成跳转。
+- **加固 Studio 后台一键授权与轮询鉴权**：
+  - `POST /api/studio/consent/decision` 补齐同源 `Origin` 与 CSRF 双重校验（`_verify_same_origin_and_csrf`）；
+  - 当配置了独立后台密码（`COSMOS_STUDIO_PASSWORD` 或 `secrets/studio_auth.json`）时，`POST /api/studio/consent/decision` 与 `GET /api/studio/poll` 即使来自本机回环也必须携带已登录会话 Cookie 或有效 `Bearer <local_api_token>`。
+- **启动脚本管理面板与 GitHub 自动拉取覆盖更新（`panel` 子命令）**：
+  - 在 `src/cosmos_mcp/launcher/cli.py` 新增 `panel` 子命令与 `update_install_dir_from_github`（默认 `Latticect/WebAI2PC@main`，支持 `COSMOS_GITHUB_REPO` / `COSMOS_GITHUB_BRANCH`），提供启动/重启、关闭、查看状态、自动从 GitHub 拉取覆盖并重启、退出面板（后台保活）；
+  - 含 `.git` 目录走 `git fetch` + `git reset --hard`，绿色包走 ZIP 下载并校防路径穿越与 80 MiB 大小限制，保留 `.venv`、`python-embed` 与用户配置；
+  - `一键启动_Cosmos_MCP.bat`（CRLF）与 `start_cosmos_mcp.sh`（LF）恢复精简单命令移交，彻底规避 Windows `cmd.exe` 在 `chcp 65001` 下的 UTF-8 偏移错位、自覆盖崩溃与 EOF 死循环。
+
 ## [1.3.1] - 2026-12-26
 
 规范化 MCP 默认读写注解、大幅精简 Studio 控制台为 4 模块竖向布局、新增后台弹窗「允许 / 拒绝」授权审批，并拆分独立后台登录密码参数。
