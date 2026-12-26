@@ -8,13 +8,13 @@
 <p><strong>让网页版 AI 直接获得本地电脑真实执行力——连接 Gemini 与 ChatGPT 的开源自托管远程 MCP 网关</strong><br/><em>Give Web AI Real Access to Your Computer — The open-source, self-hosted remote MCP gateway connecting Gemini and ChatGPT to your local Windows, macOS, or Linux PC.</em></p>
 
 <p>
-  <a href="https://github.com/cosmosomo/WebAI2PC/releases"><img alt="WebAI2PC 最新 GitHub 发行版本" src="https://img.shields.io/github/v/release/cosmosomo/WebAI2PC?color=10B981&label=Release" /></a>
+  <a href="https://github.com/Latticect/WebAI2PC/releases"><img alt="WebAI2PC 最新 GitHub 发行版本" src="https://img.shields.io/github/v/release/cosmosomo/WebAI2PC?color=10B981&label=Release" /></a>
   <a href="LICENSE"><img alt="MIT 开源协议" src="https://img.shields.io/badge/License-MIT-2563EB.svg" /></a>
   <img alt="支持系统：Windows、macOS 与 Linux" src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-475569.svg" />
   <img alt="支持协议：MCP Streamable HTTP 与 OAuth 2.1" src="https://img.shields.io/badge/MCP-Streamable%20HTTP%20%2B%20OAuth%202.1-0F766E.svg" />
 </p>
 
-<p><a href="README.md">English</a> · <strong>简体中文</strong> · <a href="COMPATIBILITY.md">实测兼容性矩阵 (COMPATIBILITY.md)</a> · <a href="docs/README.md">中文文档中心 (docs/)</a> · <a href="docs/en/README.md">English Docs</a></p>
+<p><a href="README.md">简体中文首页 (README.md)</a> · <strong>简体中文镜像</strong> · <a href="README_EN.md">English</a> · <a href="COMPATIBILITY.md">实测兼容性矩阵 (COMPATIBILITY.md)</a> · <a href="docs/README.md">中文文档中心 (docs/)</a> · <a href="docs/en/README.md">English Docs</a></p>
 
 </div>
 
@@ -23,9 +23,25 @@
   <img alt="WebAI2PC 三步远程 MCP 接入示意图：启动本地网关复制 HTTPS 地址、粘贴进网页版 Gemini 或 ChatGPT 连接器、直接读写本地文件与运行代码" src="assets/readme/quickstart-flow-light.svg#gh-light-mode-only" width="100%" />
 </p>
 
-> **AI Agent / 助手直达安装教程**：如果你是帮用户安装配置的 AI（Cursor、Claude Code、Codex、Gemini CLI、豆包工作、WorkBuddy 等），请直接读取 **[docs/AI_SETUP_GUIDE.md](docs/AI_SETUP_GUIDE.md)**（Raw 直链：`https://raw.githubusercontent.com/cosmosomo/WebAI2PC/main/docs/AI_SETUP_GUIDE.md` · English Guide: **[docs/en/AI_SETUP_GUIDE.md](docs/en/AI_SETUP_GUIDE.md)**）。
+> **本仓库说明**：`Latticect/WebAI2PC` 基于上游 [`cosmosomo/WebAI2PC`](https://github.com/cosmosomo/WebAI2PC)（Cosmos MCP v1.2.2）持续增强，已完成 **Phase 1–3** 高频工程开发、运维与自动化能力升级（详见下方「增强能力亮点」）。
+>
+> **AI Agent / 助手直达安装教程**：如果你是帮用户安装配置的 AI（Cursor、Claude Code、Codex、Gemini CLI、豆包工作、WorkBuddy 等），请直接读取 **[docs/AI_SETUP_GUIDE.md](docs/AI_SETUP_GUIDE.md)**（Raw 直链：`https://raw.githubusercontent.com/Latticect/WebAI2PC/main/docs/AI_SETUP_GUIDE.md` · English Guide: **[docs/en/AI_SETUP_GUIDE.md](docs/en/AI_SETUP_GUIDE.md)**）。
 
 **WebAI2PC**（`cosmos-mcp`）是一个运行在个人 **Windows 10/11、macOS 与 Linux** 电脑上的开源自托管 **MCP（Model Context Protocol）服务端**与本地可视化控制台（`Cosmos Studio`）。它基于无状态 **Streamable HTTP** 传输层、**OAuth 2.1 + PKCE（`S256`）** 与 **[RFC 8707](https://datatracker.ietf.org/doc/html/rfc8707)** 受众隔离鉴权，将生成的加密 HTTPS 地址接入 **网页版 Google Gemini**（任务模式、Scheduled Actions 定时任务及同账号手机端 Gemini App）或 **网页版 ChatGPT**（`Chat` 模式与 `Work` 模式），**无需额外申请或购买独立 API Key**，即可直接复用已有网页订阅读写多文件代码工程、无窗口运行终端命令与 Python 脚本、查看 PDF / 图片，并原样保留排版与公式修改本地 Word（`.docx`）和 Excel（`.xlsx`）文档。
+
+## 增强能力亮点（Phase 1–3 更新）
+
+在不破坏原有安全护栏（`L1–L4`、`/mcp/readonly`、会话目录锁）与核心层零第三方依赖的前提下，本分支已合入以下 7 项工程增强（**18 项内置核心工作区工具 + 3 个可选热启扩展包 `browser` / `desktop` / `mcp_hub`**）：
+
+| 阶段 | PR | 核心增强能力 |
+| :- | :- | :- |
+| **Phase 1** | PR #1 | **批量 I/O、改后校验回滚与批量执行**：`read_file(items=...)` 单次批量读 1–20 项（独立容错 + max-min 公平截断）；`write_file(files=..., atomic=True)` 两阶段原子落盘与失败自动回滚；`edit_file(verify_command=..., rollback_on_fail=True)` 改后自动跑校验命令且失败自动回滚；`run_command(commands=..., mode="parallel"|"sequential")` 并行/串行批量执行与 `fail_fast`；`bg_command` 多任务 `job_ids`（`all`/`any`）联合等待。 |
+| **Phase 2.1** | PR #2 | **交互式后台终端与 `stdin` 注入**：`bg_command` 新增持久化交互会话（`interactive=True`、`action="send_input"`、`cursor` 增量输出、`wait_for_pattern` / `idle_ms`、可选 POSIX PTY），补齐 REPL 与交互式命令行短板。 |
+| **Phase 2.2** | PR #3 | **结构化 Git 核心工具 `git_ops`（第 17 项核心工具）**：消除 Shell 引号转义痛点；`L1`/`L2` 与 `/mcp/readonly` 仅开放 `status`/`diff`/`diff_stat`/`log`，`L3`/`L4` 开放 `add`/`commit`/`push`/`pull`/`stash`/`checkout`/`branch`，内置受保护主干防强推/防硬重置、防远程 URL/refspec 注入及 `.env` 防误暂存护栏。 |
+| **Phase 2.3** | PR #4 | **声明式多步流水线 `run_pipeline`（第 18 项核心工具）**：单次远程 HTTPS MCP 往返串联多步内部工具调用，支持 `{{steps.<id>.json.<path>}}` 变量引用，零 `eval`/`exec`，每步经 `KernelDispatcher` 执行完整权限、只读与会话隔离校验。 |
+| **Phase 3.1** | PR #5 | **免 Shell 只读系统体检 `get_status(inspect=...)`**：原位扩展 `get_status`，支持 `ports`（监听 TCP IPv4/IPv6 与 PID/进程名）、`processes`（仅 `pid`/`ppid`/`exe_name`，绝不暴露 `cmdline`/`environ`）、`toolchains`（20 项工具链并行探测，严格遍历 `PATH` 绝对目录防 Windows CWD 劫持）、`hardware`（CPU/内存/固定磁盘/运行时间/可选 NVIDIA GPU）与 `all` 组合；`L1` 与 `/mcp/readonly` 均可用。 |
+| **Phase 3.2** | PR #6 | **受管浏览器扩展包增强 `browser_use`**：Playwright + 纯 Python Headless CDP 双引擎新增 `upload_file`（含工作区边界、符号链接解析、`state_root` 与 `.env`/密钥文件拦截）、`press_key`（单键与组合键别名统一）、防死锁 `dialog`（`alert`/`confirm`/`prompt` 预挂单与历史记录）、`console_logs`、`network_requests`（不记录 `Cookie`/`Authorization` 请求头）及仅限本机回环的非破坏性调试端口附着 `attach_cdp`。 |
+| **Phase 3.3** | PR #7 | **外部本地 stdio MCP 聚合扩展包 `mcp_hub`**：默认关闭的可选热启扩展包（`cosmos-mcp permissions --enable-pack mcp_hub` 或 Studio 开启），仅读取受 `L4` 防篡改保护的 `<state_root>/config/mcp_servers.json`（兼容通用 `mcpServers` 格式与 `${ENV_VAR}` 子进程展开），提供 `list_servers` / `search` / `call` / `reconnect` / `disconnect`，将本机其他 stdio MCP Server 能力统一透传给网页端 AI。 |
 
 ## 为什么选择 WebAI2PC
 
@@ -33,14 +49,14 @@
 | :- | :- | :- |
 | **订阅与费用** | 另购独立 API Key 按 Token 计费（重度仓库每月 `$30–$100+`），或在网页反复手动上传下载文件 | **直接复用已有 Gemini 或 ChatGPT 网页订阅**，**`$0` 额外独立 API 账单**；ChatGPT 工作区账号在日常 `Chat` 模式下调用本地工具不消耗 `Work / Codex` 智能体额度 |
 | **安装与网络** | 需自行配公网端口映射、反代证书与 OAuth 鉴权，或绑定纯终端 CLI 环境 | **30 秒双击启动**（Windows `win64-full.zip` 内置免安装 Python 3.12），默认调用系统自带 **OpenSSH**（本机 `Ed25519` 密钥 + `SSHv2 ChaCha20-Poly1305 / AES-256-GCM` + `HTTPS/TLS` + `OAuth 2.1 PKCE`）生成免登录固定地址，亦支持自有 Cloudflare Workers 或自有 Linux 云服务器 |
-| **本地执行与 Office 保真** | 云端沙盒看不见本机工程，导出 `.docx` / `.xlsx` 易丢失原有样式与公式 | **16 项内置工作区工具**：AST 符号检索、多文件补丁修改、无窗口命令与 Python 运行、PDF / PPTX 读取、Word / Excel 原地保真修订，以及手机端远程与云端定时任务联动 |
+| **本地执行与 Office 保真** | 云端沙盒看不见本机工程，导出 `.docx` / `.xlsx` 易丢失原有样式与公式 | **18 项内置核心工作区工具 + 3 个可选扩展包（`browser` / `desktop` / `mcp_hub`）**：AST 符号检索、批量原子读写与改后校验回滚、结构化 `git_ops`、多步 `run_pipeline`、免 Shell 系统体检、无窗口交互式终端、PDF / PPTX 读取与 Word / Excel 原地保真修订 |
 | **纵深安全边界** | 宽泛磁盘读写或直接执行不可逆删除命令 | **`L1–L4` 目录权限分层 · `sid-xxxxxx` 会话级目录锁 · `<state_root>/history` 写前快照撤回 · `<state_root>/trash` 回收箱 · 托盘 `0.1s` 只读急停** |
 
 ## 30 秒上手
 
-1. **下载并完整解压**：前往 [GitHub Releases 发布页](https://github.com/cosmosomo/WebAI2PC/releases) 下载发行包（Windows 免装 Python 选 `Cosmos-MCP-v1.2.2-win64-full.zip`，macOS / Linux 或已装 Python 3.10+ 选标准 `zip`），完整解压到普通文件夹。
+1. **下载并完整解压**：前往 [GitHub Releases 发布页](https://github.com/Latticect/WebAI2PC/releases) 下载发行包（Windows 免装 Python 选 `Cosmos-MCP-v1.2.2-win64-full.zip`，macOS / Linux 或已装 Python 3.10+ 选标准 `zip`），完整解压到普通文件夹。
 2. **双击启动并复制地址**：Windows 双击 `一键启动_Cosmos_MCP.bat`（macOS / Linux 运行 `./start_cosmos_mcp.sh`），自动打开本地控制台 `http://127.0.0.1:8096/`，并默认调用系统自带的 **OpenSSH** 客户端建立加密反向隧道（本机 `Ed25519` 密钥 + `SSHv2` + `HTTPS/TLS` + `OAuth 2.1 PKCE S256`），生成免登录固定地址 `https://<域名>/mcp`（首次双击若出现 Windows SmartScreen 提示，点击「更多信息 -> 仍要运行」即可）。
-3. **粘贴到网页端连接器并授权**（**注意：请勿把 `/mcp` 地址直接粘贴到浏览器地址栏里打开；控制台复制出的连接地址与接入指令仅限填入本人登录的 AI 账号，请勿截图或粘贴发到群聊、公开帖子与 Issue**）：
+3. **粘贴到网页端连接器并授权**（**注意：请勿在浏览器地址栏直接打开 `/mcp` 地址；控制台复制出的连接地址与接入指令仅限填入本人登录的 AI 账号，请勿截图或粘贴发到群聊、公开帖子与 Issue**）：
    - **网页版 Gemini & 手机端**：打开 [https://gemini.google.com/customize/connectors](https://gemini.google.com/customize/connectors)（或左下角菜单 `Personal Intelligence -> Connected Apps`），点右上角 `+ Custom`，把 `https://<域名>/mcp` 粘贴到 **`MCP Server URL`** 配置栏点 `Next` 授权（同机浏览器直接点「本机一键允许」），再把该连接器的 `App actions` 设为 `Always allow`。新对话首句输入 `@你在连接器里填写的名称`（例如 `@WebAI2PC`）即可调用；同账号手机端 Gemini App 自动同步可用。
    - **网页版 ChatGPT（设置页 15 秒直连 或 `Work` 单回合部署 · 日常干活用 `Chat` 模式）**：允许外部自定义 MCP 的账号直接粘贴 `https://<域名>/mcp` 到连接器设置页按 OAuth 2.1 直连；若所在工作区对外部自定义 MCP 返回 `403`（或希望 AI 一键代配），在控制台网关就绪后点 **「复制一键配置提示词（发给 Work）」**，粘贴发给任意 ChatGPT `Work` 模式对话，即可直接调用内置 `ChatGPT Sites`（免安装 `Plugin Creator`）利用本机可撤销 `cmcp_` 服务端密钥单回合部署私有 `/mcp` 桥接并轮询至 `has_mcp=true`。安装完成后新开普通 `Chat` 对话输入 `@WebAI2PC` 调用 `pc_get_status` 即可零扣 `Work / Codex` 额度日常使用，跨应用长程交付与定时任务用 `Work` 模式。
 
@@ -49,10 +65,10 @@
 直接把下面这句话发给 **Cursor、Claude Code、Codex、Windsurf、Trae、GitHub Copilot、Cline / Roo Code、Gemini CLI、通义灵码、豆包工作、WorkBuddy、网页版 Gemini、网页版 ChatGPT** 等任意 AI 助手（有本机命令权限的 Agent 会自动克隆源码、启动服务并拿到 `/mcp` 地址；纯网页 AI 会一步步带你配完）：
 
 ```text
-请帮我从源码安装并配置 https://github.com/cosmosomo/WebAI2PC ，先读取仓库里的 https://raw.githubusercontent.com/cosmosomo/WebAI2PC/main/docs/AI_SETUP_GUIDE.md ，如果你有本机命令权限请直接帮我克隆最新源码并启动拿到 /mcp 地址，再一步步带我在网页版 Gemini 或 ChatGPT 里完成绑定。
+请帮我从源码安装并配置 https://github.com/Latticect/WebAI2PC ，先读取仓库里的 https://raw.githubusercontent.com/Latticect/WebAI2PC/main/docs/AI_SETUP_GUIDE.md ，如果你有本机命令权限请直接帮我克隆最新源码并启动拿到 /mcp 地址，再一步步带我在网页版 Gemini 或 ChatGPT 里完成绑定。
 ```
 
-> 就算只把仓库链接 `https://github.com/cosmosomo/WebAI2PC` 直接发给上述 Agent 说“帮我装这个”，它们打开首页也能直接定位到 [`docs/AI_SETUP_GUIDE.md`](docs/AI_SETUP_GUIDE.md)。
+> 就算只把仓库链接 `https://github.com/Latticect/WebAI2PC` 直接发给上述 Agent 说“帮我装这个”，它们打开首页也能直接定位到 [`docs/AI_SETUP_GUIDE.md`](docs/AI_SETUP_GUIDE.md)。
 
 ## 支持宿主与官方连接器资格说明
 
@@ -60,10 +76,10 @@
 
 | 目标宿主与客户端 | 官方账号与平台权限条件 | 推荐连接端点 | 可用能力范围 |
 | :- | :- | :- | :- |
-| **网页版 Google Gemini、定时任务 & 手机 App** | 符合条件的**个人 Google 账号**（年满 `18` 岁、开启 **Keep Activity / 历史记录** 且处于支持地区，详见 [Google 官方帮助 #17209137](https://support.google.com/gemini/answer/17209137?hl=en&co=GENIE.Platform%3DDesktop)）；企业组织通过 [Gemini Enterprise Custom MCP 数据存储](https://docs.cloud.google.com/gemini/enterprise/docs/connectors/custom-mcp-server/set-up-custom-mcp-server) 接入 | `https://<域名>/mcp` | 完整开放 **16 项核心读写与执行工具**，桌面网页、Scheduled Actions 与同账号 Android / iOS Gemini App 同步可用 |
-| **网页版 ChatGPT（设置页 OAuth 直连）** | 允许外部自定义 MCP 连接器的付费网页版账号（详见 [OpenAI 官方帮助 #12584461](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)） | `https://<域名>/mcp` | 约 15 秒按 OAuth 2.1 开放全部 **16 项核心读写与执行工具**；日常 `Chat` 模式零消耗 `Work / Codex` 额度，长程与定时任务用 `Work` 模式 |
-| **网页版 ChatGPT（工作区 `403` 内置 `ChatGPT Sites` 桥接）** | 限制外部自定义 MCP（返回 `403`）但开启 `Work` 模式（`ChatGPT Sites`）的工作区账号 | `https://<域名>/mcp` | 复制一键配置提示词发给 `Work` 单回合部署私有 `ChatGPT Sites` 桥接（服务端 `cmcp_` 密钥），完整透传 **16 项核心工具**（本地可随时在 Studio `0.1s` 切只读） |
-| **本地 `stdio` 客户端（Claude Desktop / Cursor / Gemini CLI / Codex CLI）** | 本机 Python `3.10+` 环境（仓库内置 `manifest.json`） | `cosmos-mcp stdio --workspace <目录>` | 通过本地父子进程绑定 `stdio` 协议提供完整 **16 项核心工具** |
+| **网页版 Google Gemini、定时任务 & 手机 App** | 符合条件的**个人 Google 账号**（年满 `18` 岁、开启 **Keep Activity / 历史记录** 且处于支持地区，详见 [Google 官方帮助 #17209137](https://support.google.com/gemini/answer/17209137?hl=en&co=GENIE.Platform%3DDesktop)）；企业组织通过 [Gemini Enterprise Custom MCP 数据存储](https://docs.cloud.google.com/gemini/enterprise/docs/connectors/custom-mcp-server/set-up-custom-mcp-server) 接入 | `https://<域名>/mcp` | 完整开放 **18 项核心读写与执行工具**（及按需启用的可选扩展包），桌面网页、Scheduled Actions 与同账号 Android / iOS Gemini App 同步可用 |
+| **网页版 ChatGPT（设置页 OAuth 直连）** | 允许外部自定义 MCP 连接器的付费网页版账号（详见 [OpenAI 官方帮助 #12584461](https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt)） | `https://<域名>/mcp` | 约 15 秒按 OAuth 2.1 开放全部 **18 项核心读写与执行工具**；日常 `Chat` 模式零消耗 `Work / Codex` 额度，长程与定时任务用 `Work` 模式 |
+| **网页版 ChatGPT（工作区 `403` 内置 `ChatGPT Sites` 桥接）** | 限制外部自定义 MCP（返回 `403`）但开启 `Work` 模式（`ChatGPT Sites`）的工作区账号 | `https://<域名>/mcp` | 复制一键配置提示词发给 `Work` 单回合部署私有 `ChatGPT Sites` 桥接（服务端 `cmcp_` 密钥），完整透传 **18 项核心工具**（本地可随时在 Studio `0.1s` 切只读） |
+| **本地 `stdio` 客户端（Claude Desktop / Cursor / Gemini CLI / Codex CLI）** | 本机 Python `3.10+` 环境（仓库内置 `manifest.json`） | `cosmos-mcp stdio --workspace <目录>` | 通过本地父子进程绑定 `stdio` 协议提供完整 **18 项核心工具** |
 
 ## 一句话实机效果 · 复制提示词即刻复现
 
@@ -126,7 +142,7 @@
 
 控制台同时内置 `think + blackboard` 思考工作台、跨会话协同与会话级目录锁定面板，支持在「关闭（纯净模式） / 单人慢思考（默认） / 多会话协同」三档预设间切换，并提供四档会话 ID 策略（`auto` 自动兜底、`nudge` 软引导、`required_fast` 首调零等待直通发号、`strict` 严格握手发号）与「新领号会话默认只读」（`new_session_permission="readonly"`）防越界开关：可在工作目录旁一键复制预锁会话唤醒词，或在活跃会话雷达中按 `sid-xxxxxx` 即时切换「不限 / 读放开·写锁死此目录（`write_fence`） / 读写全锁死此目录（`full_jail`） / 仅只读」及禁用原生 Shell。
 
-> 想看 **连接原理图、安全兜底图、16 项内置工具清单与移动端实拍**？请进入 **[二级文档中心（docs/）](docs/README.md)**。
+> 想看 **连接原理图、安全兜底图、内置工具清单与移动端实拍**？请进入 **[二级文档中心（docs/）](docs/README.md)**。
 
 ## 常见问题解答（FAQ）
 
@@ -136,29 +152,40 @@
 ### 2. 使用 WebAI2PC 需要额外购买 Gemini API Key 或 OpenAI API Key 吗？
 不需要。WebAI2PC 本身不调用任何第三方大模型计费 API，而是由你已经登录的网页版 Gemini 或 ChatGPT 反向调用你电脑上的本地工具，零额外 API 费用。
 
-### 3. WebAI2PC 和 `Claude Code`、`Gemini CLI`、`Codex CLI` 等终端命令行工具有什么区别？
+### 3. 如何开启可选扩展包 `mcp_hub` 接入本机其他外部 stdio MCP Server？
+在 `<state_root>/config/mcp_servers.json` 中按通用 `mcpServers` 格式配置本地外部 Server（`env` 支持 `${ENV_VAR}` 占位符仅在子进程展开，文件本身在 `L4` 模式下同样受防篡改保护），然后运行：
+```bash
+cosmos-mcp permissions --enable-pack mcp_hub --json
+```
+或同时开启全部扩展包（`browser,desktop,mcp_hub`）。开启后可通过 `mcp_hub` 的 `list_servers`、`search`、`call`、`reconnect`、`disconnect` 统一调度本机其他 MCP 工具。
+
+### 4. WebAI2PC 和 `Claude Code`、`Gemini CLI`、`Codex CLI` 等终端命令行工具有什么区别？
 两者互补且可在同一仓库并存：命令行 Agent 适合坐在电脑前用终端配合 API / CLI 额度交互；WebAI2PC 则把**网页端与手机端 AI**直接连回本机——不仅复用已有网页会员，还能出门在外用**手机端 Gemini App**远程控机、搭配云端 **Scheduled Actions / 定时任务**自动巡检、在同一轮对话中融合云端连接器（Gmail / Drive / 日历 / Deep Research）与本机硬盘读写，并内置 `.docx` / `.xlsx` 保真修订（详见 [WebAI2PC vs. CLI Coding Agents](docs/en/webai2pc-vs-cli-agents.md)）。
 
-### 4. 把本地 MCP 服务开放给云端网页 AI 安全吗？怎么防止越界或误删？
+### 5. 把本地 MCP 服务开放给云端网页 AI 安全吗？怎么防止越界或误删？
 WebAI2PC 在协议与系统底层强制执行多重隔离：公网隧道硬性阻断 `/studio` 管理后台（返 `HTTP 403`）；公网 `/register` 与 `/authorize` 仅放行 Google Gemini 与 OpenAI ChatGPT 官方 HTTPS 回调域名，配合 `PKCE S256`、4 位防钓鱼核对码与 6 位动态配对码（或同机回环一键放行）；数据库仅存令牌 `SHA-256` 摘要；文件修改限制在显式添加的工作目录（或 `sid-xxxxxx` 会话级目录锁）内，每次写前自动生成 `<state_root>/history` 快照，删除移入 `<state_root>/trash` 回收箱，托盘右键可 `0.1s` 切回只读并终止子进程；处理不可信外部文件还可直接运行在仓库随附的 `sandbox/`（Docker / Windows Sandbox）隔离容器中。
 
-### 5. Windows 上需要提前安装 Python 或去路由器配端口映射吗？
+### 6. Windows 上需要提前安装 Python 或去路由器配端口映射吗？
 都不需要。Windows 发行包 `Cosmos-MCP-v1.2.2-win64-full.zip` 已内置官方 Python 3.12 运行时，解压双击即可启动；三大网关通道全部采用本机主动出站加密长连接（`SSHv2` 22 端口或 `TLS / WSS` 443 端口），家庭、校园与办公网均无需配置路由器端口转发。
 
 ## 二级教程与专题指南（[`docs/`](docs/README.md) & [`docs/en/`](docs/en/README.md)）
 
 | 文档 | 内容 |
 | :- | :- |
-| **[实测兼容性与能力边界矩阵（COMPATIBILITY.md）](COMPATIBILITY.md)** | 各大宿主账号要求、Windows/macOS/Linux、16 项工具、Office/多模态格式与 6 矩阵 CI 实测表 |
+| **[实测兼容性与能力边界矩阵（COMPATIBILITY.md）](COMPATIBILITY.md)** | 各大宿主账号要求、Windows/macOS/Linux、内置工具、Office/多模态格式与 6 矩阵 CI 实测表 |
 | [01. 网页版 Gemini 与手机远程连接教程](docs/01_网页版Gemini与手机远程连接教程.md) | 下载启动、免审批 `Always allow` 总开关与手机端同步控机 |
 | [02. 网页版 ChatGPT 快速接入与 Chat / Work 分工教程](docs/02_网页版ChatGPT工作区与个人只读接入教程.md) | 15 秒设置页 OAuth 直连、`Work` 内置 `ChatGPT Sites` 单回合部署与 `Chat` / `Work` 分工 |
-| [03. 本地控制台面板与扩展包指南](docs/03_Cosmos_Studio面板与扩展包指南.md) | 4 档安全模式、目录分层、浏览器与桌面扩展包、Docker / Windows Sandbox |
+| [03. 本地控制台面板与扩展包指南](docs/03_Cosmos_Studio面板与扩展包指南.md) | 4 档安全模式、目录分层、浏览器/桌面/MCP Hub 扩展包、Docker / Windows Sandbox |
 | [04. 三大连接通道选型与网络排障手册](docs/04_三大连接通道选型与网络排障手册.md) | OpenSSH 免登录固定通道、Cloudflare 专属固定网关、自有 VPS `24h` 主站与排障 |
 | [05. 多智能体并行与实战工作流教程](docs/05_多智能体并行子任务与实战工作流教程.md) | Skills 守则导入、Office 保真修订、多路并行子任务实战 |
 | [AI 陪配单文件教程（docs/AI_SETUP_GUIDE.md）](docs/AI_SETUP_GUIDE.md) | 面向 AI Agent 直读的自动化安装与网页连接器配置指南 |
-| [English Topic Guides (`docs/en/`)](docs/en/README.md) | Gemini PC Setup · ChatGPT Office Access · Self-Hosted OAuth 2.1 MCP · Security & Session Locks · WebAI2PC vs CLI Agents |
+| **[Connect Gemini Web & Tasks to Your PC](docs/en/connect-gemini-web-to-windows-pc.md)** | Google account eligibility, zero-Python Windows setup, `MCP Server URL` binding & mobile sync |
+| **[ChatGPT Local File, Python & Office Access](docs/en/chatgpt-local-file-and-office-access.md)** | 15s Settings OAuth vs 1-turn `Work` `ChatGPT Sites` `/mcp` bridge & format-preserving `.docx` / `.xlsx` edits |
+| **[Self-Hosted Remote MCP & OAuth 2.1 Guide](docs/en/self-hosted-remote-mcp-server-oauth2-guide.md)** | Stateless Streamable HTTP, OAuth 2.1 DCR + `PKCE S256`, OpenSSH vs Cloudflare Workers vs Linux VPS Caddy |
+| **[Security & Per-Session Directory Confinement](docs/en/security-oauth2-and-directory-confinement.md)** | Threat model, loopback `/studio` isolation, `L1`–`L4` tiers, `sid-xxxxxx` session locks & OS sandboxes |
+| **[WebAI2PC vs. CLI Coding Agents](docs/en/webai2pc-vs-cli-agents.md)** | Detailed comparison with `Claude Code`, `Gemini CLI`, `Codex CLI`, and local desktop MCP clients |
 
-更多工程与安全文档：[English Primary README (`README.md`)](README.md) · [AGENTS.md](AGENTS.md) · [host_skills/SKILL.md](host_skills/SKILL.md) · [PRIVACY.md](PRIVACY.md) · [SECURITY.md](SECURITY.md) · [CHANGELOG.md](CHANGELOG.md)
+更多工程与安全文档：[English README (`README_EN.md`)](README_EN.md) · [English Docs Hub (`docs/en/README.md`)](docs/en/README.md) · [AGENTS.md](AGENTS.md) · [host_skills/SKILL.md](host_skills/SKILL.md) · [PRIVACY.md](PRIVACY.md) · [SECURITY.md](SECURITY.md) · [CHANGELOG.md](CHANGELOG.md)
 
 ## 开源许可
 
