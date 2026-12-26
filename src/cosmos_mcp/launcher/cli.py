@@ -1182,7 +1182,6 @@ def ensure_standalone_state(
         f"  主连接器地址   : {f'{disp_sec_url}/mcp' if disp_sec_url else disp_label_url}\n"
         f"  动态守则地址   : {f'{disp_sec_url}/skill' if disp_sec_url else disp_label_url}\n"
         f"{cf_notice_line}"
-        f"  6 位动态配对码 : 本机浏览器打开 http://127.0.0.1:{eff_port}/ 实时查看（本机默认免输口令一键通过）\n"
         f"  授权页连接口令 : {pw_for_file}\n"
         f"  本地控制中心   : http://127.0.0.1:{eff_port}/\n"
     )
@@ -1490,7 +1489,6 @@ def _cmd_status(args: argparse.Namespace) -> int:
         print(f"只读参考目录 : {', '.join(str(x) for x in (live.get('readonly_workspace_roots') or []))}")
     print(f"授权连接口令 : {pw_txt}")
     print(f"4 位核对码   : {pair_code}")
-    print(f"6 位动态配对码: {dynamic_pair_code or '(未初始化)'}")
     if copied:
         print("剪贴板提示   : 已按请求复制连接口令到系统剪贴板。")
     return 0
@@ -2340,7 +2338,6 @@ def _cmd_setup_or_start(args: argparse.Namespace, *, is_setup: bool) -> int:
     print("\nCosmos MCP 已在后台常驻启动（关闭当前命令行窗口不会中断服务）")
     print(f"  Cosmos Studio : {final_payload.get('local_admin_url')}")
     print(f"  主连接地址    : {final_payload.get('mcp_url') or '正在建立加密连接…（请在上方 Cosmos Studio 面板查看）'}")
-    print(f"  6 位动态配对码: {dyn_pair_final or '请在 Cosmos Studio 面板实时查看'}（本机浏览器默认一键免输口令通过）")
     print(f"  授权连接口令  : {init_info['connection_password']}")
     print(f"  4 位核对码    : {pair_final}")
     if final_payload.get("gateway_warning"):
@@ -3369,7 +3366,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
         if sub_name == "agent-setup":
             sp.add_argument("--guide", action="store_true", help="仅输出自动化配置说明，不初始化或启动服务")
 
-    sp_status = sub.add_parser("status", help="查看在线状态、连接地址、明文连接口令、4 位核对码与 6 位动态配对码", parents=[sub_common])
+    sp_status = sub.add_parser("status", help="查看在线状态、连接地址、明文连接口令与 4 位核对码", parents=[sub_common])
     sp_status.add_argument("--show-password", dest="show_password", action="store_true", default=True, help="明文显示连接口令（默认开启）")
     sp_status.add_argument("--hide-password", "--no-show-password", dest="show_password", action="store_false", help="隐藏明文连接口令")
     sp_status.add_argument("--copy-password", action="store_true", help="将当前连接口令复制到系统剪贴板")
