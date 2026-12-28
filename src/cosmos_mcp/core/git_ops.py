@@ -17,6 +17,7 @@ windowless (`CREATE_NO_WINDOW`) Git operations with:
 """
 from __future__ import annotations
 
+import contextvars
 import json
 import os
 from pathlib import Path
@@ -186,8 +187,6 @@ def _coerce_paths(raw: Any) -> Tuple[List[str], Optional[str]]:
     return cleaned, None
 
 
-import contextvars
-
 _GIT_ENV_SCOPE: contextvars.ContextVar[Tuple[Optional[Path], Optional[Path]]] = contextvars.ContextVar(
     "_cosmos_git_env_scope",
     default=(None, None),
@@ -197,38 +196,43 @@ _GIT_ENV_SCOPE: contextvars.ContextVar[Tuple[Optional[Path], Optional[Path]]] = 
 def _git_env(
     state_root: Optional[Path] = None,
     product_root: Optional[Path] = None,
+    *,
+    readonly: bool = False,
+    case_insensitive: Optional[bool] = None,
 ) -> Dict[str, str]:
-    from cosmos_mcp.core.env_profile import merge_host_and_custom_env
+    from cosmos_mcp.core.env_profile import get_env_ci, merge_host_and_custom_env, set_env_ci
 
     sc_state, sc_prod = _GIT_ENV_SCOPE.get()
     eff_state = state_root if state_root is not None else sc_state
     eff_prod = product_root if product_root is not None else sc_prod
+    eff_ci = (sys.platform == "win32") if case_insensitive is None else bool(case_insensitive)
     base = dict(os.environ)
     env, custom_path_dirs, host_path_dirs = merge_host_and_custom_env(
         base,
         state_root=eff_state,
         product_root=eff_prod,
+        include_custom_env=(not readonly),
     )
     sep = os.pathsep
-    existing_path = env.get("PATH") or env.get("Path") or ""
+    existing_path = get_env_ci(env, "PATH", "", case_insensitive=eff_ci)
     path_parts = custom_path_dirs + host_path_dirs + ([existing_path] if existing_path else [])
     seen_p = set()
     dedup_p: List[str] = []
     for part in sep.join(path_parts).split(sep):
         if not part:
             continue
-        pk = os.path.normcase(part) if sys.platform == "win32" else part
+        pk = part.lower() if eff_ci else part
         if pk not in seen_p:
             seen_p.add(pk)
             dedup_p.append(part)
     if dedup_p:
-        env["PATH"] = sep.join(dedup_p)
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    env["GCM_INTERACTIVE"] = "never"
-    env["GIT_PAGER"] = "cat"
-    env["LC_ALL"] = "C.UTF-8"
-    env["LANG"] = "C.UTF-8"
-    env["PYTHONUTF8"] = "1"
+        set_env_ci(env, "PATH", sep.join(dedup_p), case_insensitive=eff_ci)
+    set_env_ci(env, "GIT_TERMINAL_PROMPT", "0", case_insensitive=eff_ci)
+    set_env_ci(env, "GCM_INTERACTIVE", "never", case_insensitive=eff_ci)
+    set_env_ci(env, "GIT_PAGER", "cat", case_insensitive=eff_ci)
+    set_env_ci(env, "LC_ALL", "C.UTF-8", case_insensitive=eff_ci)
+    set_env_ci(env, "LANG", "C.UTF-8", case_insensitive=eff_ci)
+    set_env_ci(env, "PYTHONUTF8", "1", case_insensitive=eff_ci)
     return env
 
 
@@ -261,7 +265,7 @@ def _run_git_raw(
     argv = [git_exe, *prefix, "-C", str(repo_dir), *args]
     run_kw: Dict[str, Any] = {
         "capture_output": True,
-        "env": _git_env(),
+        "env": _git_env(readonly=readonly),
         "timeout": max(3.0, min(float(timeout_seconds), 120.0)),
         "creationflags": win32_no_window_flags(),
     }

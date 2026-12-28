@@ -8045,6 +8045,18 @@ def mount_standalone_status_ui(
             )
         if act == "set":
             vars_map = data.get("vars") if "vars" in data else data.get("env_vars")
+            if not isinstance(vars_map, Mapping) or not vars_map:
+                return _json_with_optional_cookie(
+                    {
+                        "ok": False,
+                        "action": "set",
+                        "error_code": "INVALID_PARAMETER",
+                        "error": "`vars` 必须为非空对象。",
+                    },
+                    request,
+                    minted,
+                    status_code=400,
+                )
             replace_all = parse_bool_flag(data.get("replace_all"), default=False)
             op_res = await asyncio.to_thread(
                 set_custom_env_vars,
@@ -8082,7 +8094,12 @@ def mount_standalone_status_ui(
                 request,
                 minted,
             )
-        return JSONResponse({"ok": False, "error": f"不支持的环境变量操作：{act!r}"}, status_code=400)
+        return _json_with_optional_cookie(
+            {"ok": False, "error": f"不支持的环境变量操作：{act!r}"},
+            request,
+            minted,
+            status_code=400,
+        )
 
     async def studio_service_control_ep(request: Request) -> Response:
         data, _ = await _parse_request_data(request)

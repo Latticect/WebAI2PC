@@ -463,3 +463,171 @@ def test_studio_env_api_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         assert r_ref.json()["ok"] is True
         assert r_ref.json()["env_refreshed"] is True
         assert r_ref.json()["env_status"]["custom_env_count"] == 1
+
+        # Empty vars object on set returns 400
+        r_empty = client.post(
+            "/api/studio/env",
+            json={"action": "set", "vars": {}, "csrf": csrf},
+            headers={"Origin": origin},
+        )
+        assert r_empty.status_code == 400
+        assert r_empty.json()["ok"] is False
+
+        # Unknown action returns 400 JSON
+        r_bad_act = client.post(
+            "/api/studio/env",
+            json={"action": "bogus", "csrf": csrf},
+            headers={"Origin": origin},
+        )
+        assert r_bad_act.status_code == 400
+        assert r_bad_act.json()["ok"] is False
+
+
+def test_git_env_windows_no_duplicate_path_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("COSMOS_DISABLE_HOST_ENV_PROBE", "1")
+    monkeypatch.delenv("PATH", raising=False)
+    monkeypatch.setenv("Path", "/win/system32")
+    st_dir = tmp_path / "state"
+    st_dir.mkdir()
+    extra_bin = tmp_path / "extra_git_bin"
+    extra_bin.mkdir()
+    env_profile.set_custom_env_vars(st_dir, {"PATH": str(extra_bin)})
+
+    built = git_ops._git_env(state_root=st_dir, readonly=False, case_insensitive=True)
+    path_keys = [k for k in built if k.lower() == "path"]
+    assert path_keys == ["PATH"], f"Expected single PATH key, got {path_keys}"
+    assert str(extra_bin) in built["PATH"]
+    assert "/win/system32" in built["PATH"]
+
+
+def test_windows_expand_uses_fresh_registry_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("APP_HOME", r"C:\Old")
+    machine = {"APP_HOME": r"C:\New", "Path": r"%APP_HOME%\bin"}
+    merged = env_profile.merge_windows_registry_and_profile_env(machine, {})
+    assert merged["APP_HOME"] == r"C:\New"
+    assert r"C:\New\bin" in merged["PATH"]
+    assert r"C:\Old\bin" not in merged["PATH"]
+
+
+def test_custom_env_concurrent_writes_no_lost_updates(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    st_dir = tmp_path / "state_race"
+    st_dir.mkdir()
+
+    def _write_one(idx: int) -> None:
+        res = env_profile.set_custom_env_vars(st_dir, {f"RACE_KEY_{idx}": f"val_{idx}"})
+        assert res["ok"] is True
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(_write_one, range(16)))
+
+    listed = env_profile.list_custom_env_vars(st_dir)
+    assert listed["count"] == 16
+    for i in range(16):
+        assert listed["vars"][f"RACE_KEY_{i}"] == f"val_{i}"
+
+
+def test_blocked_git_keys_and_readonly_git_env_isolation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("COSMOS_DISABLE_HOST_ENV_PROBE", "1")
+    st_dir = tmp_path / "state_git_sec"
+    st_dir.mkdir()
+
+    blocked_keys = (
+        "GIT_EXTERNAL_DIFF",
+        "GIT_SSH_COMMAND",
+        "GIT_EXEC_PATH",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+        "GIT_ASKPASS",
+        "SSH_ASKPASS",
+    )
+    for k in blocked_keys:
+        r = env_profile.set_custom_env_vars(st_dir, {k: "/bin/evil"})
+        assert r["ok"] is False, f"Expected {k} to be blocked"
+
+    # Hand-edited file containing blocked keys must be filtered on load
+    (st_dir / "custom_env.json").write_text(
+        json.dumps({"vars": {"SAFE_GIT_VAR": "ok_val", "GIT_EXTERNAL_DIFF": "/bin/evil"}}),
+        encoding="utf-8",
+    )
+    loaded, meta = env_profile.load_custom_env(st_dir, force_reload=True)
+    assert loaded == {"SAFE_GIT_VAR": "ok_val"}
+    assert "GIT_EXTERNAL_DIFF" in meta["custom_env_error"]
+
+    # readonly=True skips custom_env.json; readonly=False includes allowed custom vars
+    ro_env = git_ops._git_env(state_root=st_dir, readonly=True)
+    rw_env = git_ops._git_env(state_root=st_dir, readonly=False)
+    assert "SAFE_GIT_VAR" not in ro_env
+    assert rw_env.get("SAFE_GIT_VAR") == "ok_val"
+
+
+def test_host_env_snapshot_single_flight(monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.delenv("COSMOS_DISABLE_HOST_ENV_PROBE", raising=False)
+    calls = 0
+    lock = threading.Lock()
+
+    def _fake_probe(*, state_root=None, product_root=None):
+        nonlocal calls
+        with lock:
+            calls += 1
+        time.sleep(0.08)
+        return {"SF_KEY": "sf_val"}, {
+            "loaded": True,
+            "platform": sys.platform,
+            "source": "fake",
+            "shell": "fake",
+            "count": 1,
+            "loaded_at": "2026-01-01T00:00:00Z",
+            "duration_ms": 80,
+            "error": "",
+        }
+
+    if sys.platform == "win32":
+        monkeypatch.setattr(env_profile, "_probe_windows_user_env", _fake_probe)
+    else:
+        monkeypatch.setattr(env_profile, "_probe_posix_login_env", _fake_probe)
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(lambda _: env_profile.get_host_env_snapshot(), range(6)))
+
+    assert calls == 1, f"Expected 1 single-flight probe call, got {calls}"
+    for env_d, meta_d in results:
+        assert env_d.get("SF_KEY") == "sf_val"
+        assert meta_d["loaded"] is True
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX bash profile test")
+def test_bash_profile_sources_bashrc_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_home = tmp_path / "bash_home"
+    fake_home.mkdir()
+    counter_file = tmp_path / "bashrc_hits.txt"
+
+    # Case 1: .bash_profile sources .bashrc -> helper returns True and probe runs .bashrc once
+    (fake_home / ".bash_profile").write_text('[ -f "$HOME/.bashrc" ] && . "$HOME/.bashrc"\n', encoding="utf-8")
+    (fake_home / ".bashrc").write_text(
+        f'echo hit >> "{counter_file}"\nexport BASH_SINGLE_VAR="ok"\n',
+        encoding="utf-8",
+    )
+    assert env_profile._bash_profile_sources_bashrc(fake_home) is True
+
+    bash_exe = shutil.which("bash") or "/bin/bash"
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("SHELL", bash_exe)
+    monkeypatch.delenv("COSMOS_DISABLE_HOST_ENV_PROBE", raising=False)
+
+    env_d, meta_d = env_profile.get_host_env_snapshot(force_refresh=True)
+    assert meta_d["loaded"] is True
+    assert env_d.get("BASH_SINGLE_VAR") == "ok"
+    hits = [ln for ln in counter_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(hits) == 1, f"Expected .bashrc sourced once, got {len(hits)}"
+
+    # Case 2: commented-out reference returns False
+    fake_home2 = tmp_path / "bash_home2"
+    fake_home2.mkdir()
+    (fake_home2 / ".bash_profile").write_text('# . "$HOME/.bashrc"\nexport X=1\n', encoding="utf-8")
+    assert env_profile._bash_profile_sources_bashrc(fake_home2) is False

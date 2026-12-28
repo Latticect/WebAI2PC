@@ -61,6 +61,20 @@ _BLOCKED_CUSTOM_ENV_KEYS = frozenset(
         "IFS",
         "SHELLOPTS",
         "BASHOPTS",
+        "GIT_EXTERNAL_DIFF",
+        "GIT_SSH_COMMAND",
+        "GIT_SSH",
+        "GIT_EXEC_PATH",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_SYSTEM",
+        "GIT_TEMPLATE_DIR",
+        "GIT_ASKPASS",
+        "SSH_ASKPASS",
+        "GIT_PAGER",
+        "GIT_EDITOR",
+        "GIT_SEQUENCE_EDITOR",
     }
 )
 
@@ -99,6 +113,7 @@ _HOST_PROBE_SKIP_PREFIXES: Tuple[str, ...] = ("COSMOS_", "LOCALPC_", "PYTEST_")
 _CRITICAL_NONEMPTY_KEYS = frozenset({"HOME", "USERPROFILE", "SYSTEMROOT", "WINDIR", "COMSPEC"})
 
 _HOST_ENV_LOCK = threading.Lock()
+_HOST_ENV_PROBE_LOCK = threading.Lock()
 _HOST_ENV_CACHE: Optional[Dict[str, str]] = None
 _HOST_ENV_META: Dict[str, Any] = {
     "loaded": False,
@@ -111,7 +126,7 @@ _HOST_ENV_META: Dict[str, Any] = {
     "error": "",
 }
 
-_CUSTOM_ENV_LOCK = threading.Lock()
+_CUSTOM_ENV_LOCK = threading.RLock()
 # resolved_path -> (mtime_ns, size, parsed_vars, updated_at, load_error)
 _CUSTOM_ENV_CACHE: Dict[str, Tuple[int, int, Dict[str, str], str, str]] = {}
 
@@ -150,17 +165,47 @@ def _ci_find_key(env: Mapping[str, str], key: str) -> Optional[str]:
     return None
 
 
-def _ci_get(env: Mapping[str, str], key: str, default: str = "") -> str:
-    found = _ci_find_key(env, key)
-    return env[found] if found is not None else default
+def get_env_ci(
+    env: Mapping[str, str],
+    key: str,
+    default: str = "",
+    *,
+    case_insensitive: Optional[bool] = None,
+) -> str:
+    """Get an environment variable value (case-insensitive on Windows or when requested)."""
+    ci = _is_win() if case_insensitive is None else bool(case_insensitive)
+    if key in env:
+        return env[key]
+    if ci:
+        kl = key.lower()
+        for existing in env:
+            if existing.lower() == kl:
+                return env[existing]
+    return default
 
 
-def _ci_set(env: Dict[str, str], key: str, value: str) -> None:
-    if _is_win():
+def set_env_ci(
+    env: Dict[str, str],
+    key: str,
+    value: str,
+    *,
+    case_insensitive: Optional[bool] = None,
+) -> None:
+    """Set an environment variable, removing case-variant duplicates on Windows or when requested."""
+    ci = _is_win() if case_insensitive is None else bool(case_insensitive)
+    if ci:
         kl = key.lower()
         for existing in [k for k in env if k.lower() == kl and k != key]:
             env.pop(existing, None)
     env[key] = value
+
+
+def _ci_get(env: Mapping[str, str], key: str, default: str = "") -> str:
+    return get_env_ci(env, key, default)
+
+
+def _ci_set(env: Dict[str, str], key: str, value: str) -> None:
+    set_env_ci(env, key, value)
 
 
 def _ci_pop(env: Dict[str, str], key: str) -> Optional[str]:
@@ -333,6 +378,26 @@ def _run_posix_shell_probe_attempt(
         return None, f"{type(exc).__name__}: {exc}"
 
 
+def _bash_profile_sources_bashrc(home_dir: Path) -> bool:
+    """Return True if the active bash login profile already sources `~/.bashrc`."""
+    for name in (".bash_profile", ".bash_login", ".profile"):
+        cand = home_dir / name
+        try:
+            if not cand.is_file():
+                continue
+            text = cand.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        for line in text.splitlines():
+            stripped = line.lstrip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            if "bashrc" in stripped:
+                return True
+        return False
+    return False
+
+
 def _probe_posix_login_env(
     *,
     state_root: Optional[Path] = None,
@@ -363,7 +428,10 @@ def _probe_posix_login_env(
             'if [ -r "$HOME/.bashrc" ]; then . "$HOME/.bashrc" >/dev/null 2>&1 || true; fi; '
             + dump_cmd
         )
-        attempts.append(("posix_bash_login_interactive", [shell_exe, "-l", "-i", "-c", bash_script]))
+        home_raw = str(probe_env.get("HOME") or "").strip()
+        home_dir = Path(home_raw) if home_raw else Path.home()
+        first_cmd = dump_cmd if _bash_profile_sources_bashrc(home_dir) else bash_script
+        attempts.append(("posix_bash_login_interactive", [shell_exe, "-l", "-i", "-c", first_cmd]))
         attempts.append(("posix_bash_login", [shell_exe, "-l", "-c", bash_script]))
     elif sh_name == "zsh":
         attempts.append(("posix_zsh_login_interactive", [shell_exe, "-l", "-i", "-c", dump_cmd]))
@@ -496,11 +564,7 @@ def _read_winreg_env_key(winreg_mod: Any, hive: int, subkey: str) -> Dict[str, s
                 idx += 1
                 if not name or val is None:
                     continue
-                val_s = str(val)
-                if vtype == getattr(winreg_mod, "REG_EXPAND_SZ", 2):
-                    with contextlib.suppress(Exception):
-                        val_s = str(winreg_mod.ExpandEnvironmentStrings(val_s))
-                out[str(name)] = val_s
+                out[str(name)] = str(val)
     except OSError:
         pass
     return out
@@ -642,21 +706,26 @@ def get_host_env_snapshot(
         if not force_refresh and _HOST_ENV_CACHE is not None:
             return dict(_HOST_ENV_CACHE), dict(_HOST_ENV_META)
 
-    if _is_win():
-        probed_env, probed_meta = _probe_windows_user_env(
-            state_root=state_root,
-            product_root=product_root,
-        )
-    else:
-        probed_env, probed_meta = _probe_posix_login_env(
-            state_root=state_root,
-            product_root=product_root,
-        )
+    with _HOST_ENV_PROBE_LOCK:
+        with _HOST_ENV_LOCK:
+            if not force_refresh and _HOST_ENV_CACHE is not None:
+                return dict(_HOST_ENV_CACHE), dict(_HOST_ENV_META)
 
-    with _HOST_ENV_LOCK:
-        _HOST_ENV_CACHE = dict(probed_env)
-        _HOST_ENV_META = dict(probed_meta)
-        return dict(_HOST_ENV_CACHE), dict(_HOST_ENV_META)
+        if _is_win():
+            probed_env, probed_meta = _probe_windows_user_env(
+                state_root=state_root,
+                product_root=product_root,
+            )
+        else:
+            probed_env, probed_meta = _probe_posix_login_env(
+                state_root=state_root,
+                product_root=product_root,
+            )
+
+        with _HOST_ENV_LOCK:
+            _HOST_ENV_CACHE = dict(probed_env)
+            _HOST_ENV_META = dict(probed_meta)
+            return dict(_HOST_ENV_CACHE), dict(_HOST_ENV_META)
 
 
 def reset_host_env_cache() -> None:
@@ -862,21 +931,22 @@ def set_custom_env_vars(
             return {"ok": False, "action": "set", "error_code": "INVALID_PARAMETER", "error": f"{ks}: {v_err}", "key": ks}
         validated[ks] = str(raw_v)
 
-    cur_vars, _ = ({}, {}) if replace_all else load_custom_env(state_root, force_reload=True)
-    merged = dict(cur_vars)
-    for k, v in validated.items():
-        _ci_set(merged, k, v)
-
-    if len(merged) > MAX_CUSTOM_ENV_VARS:
-        return {
-            "ok": False,
-            "action": "set",
-            "error_code": "INVALID_PARAMETER",
-            "error": f"Too many custom environment variables ({len(merged)}); max is {MAX_CUSTOM_ENV_VARS}.",
-        }
-
     p = custom_env_file_path(state_root)
-    updated_at = _save_custom_env_atomic(p, merged)
+    with _CUSTOM_ENV_LOCK:
+        cur_vars, _ = ({}, {}) if replace_all else load_custom_env(state_root, force_reload=True)
+        merged = dict(cur_vars)
+        for k, v in validated.items():
+            _ci_set(merged, k, v)
+
+        if len(merged) > MAX_CUSTOM_ENV_VARS:
+            return {
+                "ok": False,
+                "action": "set",
+                "error_code": "INVALID_PARAMETER",
+                "error": f"Too many custom environment variables ({len(merged)}); max is {MAX_CUSTOM_ENV_VARS}.",
+            }
+
+        updated_at = _save_custom_env_atomic(p, merged)
     return {
         "ok": True,
         "action": "set",
@@ -897,17 +967,18 @@ def unset_custom_env_vars(
     if not isinstance(keys, (list, tuple, set)):
         return {"ok": False, "action": "unset", "error_code": "INVALID_PARAMETER", "error": "`env_keys` must be a list of strings."}
 
-    cur_vars, _ = load_custom_env(state_root, force_reload=True)
-    removed: List[str] = []
-    for raw_k in keys:
-        ks = str(raw_k or "").strip()
-        if not ks:
-            continue
-        if _ci_pop(cur_vars, ks) is not None:
-            removed.append(ks)
-
     p = custom_env_file_path(state_root)
-    updated_at = _save_custom_env_atomic(p, cur_vars)
+    with _CUSTOM_ENV_LOCK:
+        cur_vars, _ = load_custom_env(state_root, force_reload=True)
+        removed: List[str] = []
+        for raw_k in keys:
+            ks = str(raw_k or "").strip()
+            if not ks:
+                continue
+            if _ci_pop(cur_vars, ks) is not None:
+                removed.append(ks)
+
+        updated_at = _save_custom_env_atomic(p, cur_vars)
     return {
         "ok": True,
         "action": "unset",
@@ -922,7 +993,8 @@ def unset_custom_env_vars(
 def clear_custom_env_vars(state_root: Union[str, Path]) -> Dict[str, Any]:
     """Clear all custom environment variables from `<state_root>/custom_env.json`."""
     p = custom_env_file_path(state_root)
-    updated_at = _save_custom_env_atomic(p, {})
+    with _CUSTOM_ENV_LOCK:
+        updated_at = _save_custom_env_atomic(p, {})
     return {
         "ok": True,
         "action": "clear",
@@ -971,6 +1043,7 @@ def merge_host_and_custom_env(
     state_root: Optional[Path] = None,
     product_root: Optional[Path] = None,
     exclude_venv: Optional[Path] = None,
+    include_custom_env: bool = True,
 ) -> Tuple[Dict[str, str], List[str], List[str]]:
     """Merge cached host env snapshot and `<state_root>/custom_env.json` onto `base_env`.
 
@@ -1013,7 +1086,7 @@ def merge_host_and_custom_env(
         host_path_entries = [p for p in stripped_hp.split(sep) if p.strip()]
 
     custom_path_entries: List[str] = []
-    if state_root is not None:
+    if include_custom_env and state_root is not None:
         custom_vars, _ = load_custom_env(state_root)
         for k, v in custom_vars.items():
             ku = k.upper()
