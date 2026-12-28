@@ -2,6 +2,28 @@
 
 本项目遵循语义化版本号（Semantic Versioning）规范。
 
+## [1.3.3] - 2026-12-28
+
+为全平台（macOS / Linux / Windows）补齐宿主机环境变量快照注入、显式刷新操作，以及独立可供 AI 写入的 `<state_root>/custom_env.json` 自定义环境变量存储，并同步加固并发安全与只读边界。
+
+### 新增与变更（Added & Changed）
+- **全平台宿主机环境快照与缓存（纯标准库 `src/cosmos_mcp/core/env_profile.py`）**：
+  - **POSIX（macOS / Linux）**：自动探测用户登录 Shell（`$SHELL` → `pwd` → `zsh`/`bash`/`sh`），检测 login profile 避免重复加载 `~/.bashrc`；使用随机起止分隔符提取 JSON 防止 MOTD/rc 输出污染，超时通过 `start_new_session=True` + `os.killpg` 整组清理；
+  - **Windows**：读取注册表 `HKLM` / `HKCU` 环境变量，合并后统一延迟展开 `%VAR%` 引用（确保刷新时使用最新变量值），仅在存在非空 PowerShell `$PROFILE` 时无窗口启动 PowerShell 读取增量，并按优先级合并去重；
+  - **线程安全与并发控制**：首次执行按需探测并通过 single-flight 锁避免冷启动并发重复探测，`get_env_status_summary()` 保持严格非阻塞。
+- **独立 AI 自定义环境变量文件（`<state_root>/custom_env.json`）**：
+  - 原子写盘（POSIX `0o600`）、`mtime_ns + size` 缓存，以及 `RLock` 保护完整读-改-写（RMW）流程防止并发丢更新；
+  - 严格校验键名与值，拦截高危前缀/键（`COSMOS_*`、`LOCALPC_*`、`LD_PRELOAD`、`DYLD_INSERT_LIBRARIES`、`PYTHONSTARTUP`、`PYTHONHOME`、`BASH_ENV` 及 `GIT_EXTERNAL_DIFF`、`GIT_SSH_COMMAND`、`GIT_EXEC_PATH`、`GIT_CONFIG_PARAMETERS`、`GIT_CONFIG_COUNT` 等）；
+  - 写/删/清空操作受 `L1`/`L2`、`/mcp/readonly` 及会话只读/禁 Shell 锁定保护。
+- **统一注入命令与 Git 执行链路**：
+  - `proc.py`（`build_subprocess_env`）覆盖 `run_command`、`run_commands_batch`、`run_python`、`bg_command`，`PATH` 按「项目 `.venv/.conda` > `custom_env.json` > 宿主机快照 > 当前进程 `PATH` > 内置探测工具链」去重合并，保留末尾 L3 沙箱护栏；
+  - `git_ops.py`（`_git_env`）同步注入宿主机快照与自定义变量，在 Windows 下统一大小写不敏感写入 `PATH` 避免重复键，且只读 Git 操作自动隔离 `custom_env.json`。
+- **MCP 工具与 Studio 控制台入口（保持 18 个核心工具与只读契约不变）**：
+  - `get_status(refresh_env=True)` 支持在 `L1`/`L2`/只读端点刷新环境快照；
+  - `run_command` 新增 `env_action`（`list|set|unset|clear|refresh`）、`env_vars`、`env_keys`、`replace_all`，支持单独管理或与命令同回合先写后跑；
+  - Studio 新增 `GET /api/studio/env`、`POST /api/studio/env`、`POST /api/studio/env/refresh`（均复用鉴权与 CSRF 校验），并在「环境与系统」设置页新增「命令执行环境变量」卡片与「刷新环境变量」按钮。
+- **清理 CLI 残留输出**：移除启动脚本/CLI 中残留的 6 位配对码输出行。
+
 ## [1.3.2] - 2026-12-26
 
 清理 `/consent` 授权页面残余入口、修复审批状态轮询被 CSP 拦截的问题、加固 Studio 后台一键授权鉴权，并将启动脚本管理面板与 GitHub 拉取覆盖更新迁入 Python CLI。
