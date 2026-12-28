@@ -576,6 +576,145 @@ def batch_probe(
     return pm.run_batch_probe(proj_p, python_code, timeout_seconds=eff_timeout)
 
 
+def manage_env(
+    action: str = "list",
+    *,
+    env_vars: Any = None,
+    env_keys: Any = None,
+    replace_all: bool = False,
+    guard: Optional[WorkspaceGuard] = None,
+    proc_mgr: Optional[ProcessManager] = None,
+) -> Dict[str, Any]:
+    """Manage host env snapshot refresh and AI-writable `<state_root>/custom_env.json`."""
+    from cosmos_mcp.core.env_profile import (
+        clear_custom_env_vars,
+        get_env_status_summary,
+        list_custom_env_vars,
+        refresh_environment,
+        set_custom_env_vars,
+        unset_custom_env_vars,
+    )
+    from cosmos_mcp.core.guard import (
+        ERR_SESSION_READONLY_LOCKED,
+        ERR_SESSION_SHELL_DISABLED,
+    )
+
+    g = _default_guard(guard, proc_mgr)
+    st_root = g.effective_state_root()
+    eff_act = str(action or "list").strip().lower()
+    if eff_act not in ("list", "set", "unset", "clear", "refresh"):
+        return {
+            "ok": False,
+            "action": eff_act,
+            "error_code": "INVALID_PARAMETER",
+            "error": f"Invalid env action `{action}`; expected list|set|unset|clear|refresh.",
+        }
+
+    if eff_act in ("set", "unset", "clear"):
+        if g.tier in ("L1", "L2"):
+            return {
+                "ok": False,
+                "action": eff_act,
+                "blocked_by_guardrail": True,
+                "error_code": "ERR_TIER_DENIED",
+                "error": f"[GUARD TIER POLICY]: Tier {g.tier} prohibits modifying custom environment variables (`{eff_act}`).",
+            }
+        conf_env = get_active_session_confinement()
+        if conf_env is not None:
+            sid_env = str(conf_env.get("session_id") or "current")
+            if str(conf_env.get("max_tier") or "inherit").strip().lower() == "readonly":
+                return {
+                    "ok": False,
+                    "action": eff_act,
+                    "blocked_by_guardrail": True,
+                    "error_code": ERR_SESSION_READONLY_LOCKED,
+                    "error": f"[SESSION READONLY LOCK] ({ERR_SESSION_READONLY_LOCKED}): Session `{sid_env}` prohibits modifying custom environment variables.",
+                }
+            if not bool(conf_env.get("allow_native_shell", True)):
+                return {
+                    "ok": False,
+                    "action": eff_act,
+                    "blocked_by_guardrail": True,
+                    "error_code": ERR_SESSION_SHELL_DISABLED,
+                    "error": f"[SESSION SHELL DISABLED] ({ERR_SESSION_SHELL_DISABLED}): Session `{sid_env}` disables modifying custom environment variables.",
+                }
+
+    if eff_act == "refresh":
+        env_status = refresh_environment(st_root, product_root=g.product_root)
+        return {
+            "ok": True,
+            "action": "refresh",
+            "env_refreshed": True,
+            "env_status": env_status,
+        }
+
+    if eff_act == "list":
+        res = list_custom_env_vars(st_root, redact_fn=g.redact_sensitive_output)
+        res["env_status"] = get_env_status_summary(st_root)
+        return res
+
+    if eff_act == "clear":
+        res = clear_custom_env_vars(st_root)
+        res["env_status"] = get_env_status_summary(st_root)
+        return res
+
+    if eff_act == "set":
+        parsed_vars: Any = env_vars
+        if isinstance(parsed_vars, str):
+            s = parsed_vars.strip()
+            if not s:
+                parsed_vars = {}
+            else:
+                try:
+                    parsed_vars = json.loads(s)
+                except Exception as exc:
+                    return {
+                        "ok": False,
+                        "action": "set",
+                        "error_code": "INVALID_PARAMETER",
+                        "error": f"`env_vars` must be a JSON object: {exc}",
+                    }
+        if not isinstance(parsed_vars, Mapping) or not parsed_vars:
+            return {
+                "ok": False,
+                "action": "set",
+                "error_code": "INVALID_PARAMETER",
+                "error": "`env_vars` must be a non-empty object mapping variable names to string values.",
+            }
+        res = set_custom_env_vars(st_root, parsed_vars, replace_all=bool(replace_all))
+        res["env_status"] = get_env_status_summary(st_root)
+        return res
+
+    # eff_act == "unset"
+    parsed_keys: Any = env_keys
+    if isinstance(parsed_keys, str):
+        s = parsed_keys.strip()
+        if not s:
+            parsed_keys = []
+        elif s.startswith("["):
+            try:
+                parsed_keys = json.loads(s)
+            except Exception as exc:
+                return {
+                    "ok": False,
+                    "action": "unset",
+                    "error_code": "INVALID_PARAMETER",
+                    "error": f"`env_keys` must be a JSON array of strings: {exc}",
+                }
+        else:
+            parsed_keys = [k.strip() for k in s.split(",") if k.strip()]
+    if not isinstance(parsed_keys, (list, tuple, set)) or not parsed_keys:
+        return {
+            "ok": False,
+            "action": "unset",
+            "error_code": "INVALID_PARAMETER",
+            "error": "`env_keys` must be a non-empty list of variable names to remove.",
+        }
+    res = unset_custom_env_vars(st_root, list(parsed_keys))
+    res["env_status"] = get_env_status_summary(st_root)
+    return res
+
+
 def get_status(
     job_id: str = "",
     wait_seconds: float = 0.0,
@@ -585,6 +724,7 @@ def get_status(
     inspect: str = "",
     inspect_filter: str = "",
     inspect_limit: int = 40,
+    refresh_env: bool = False,
     *,
     allow_open_page: bool = True,
     open_blocked_reason: str = "",
@@ -829,6 +969,15 @@ def get_status(
         if guide_doc.get("unknown_guide_fallback"):
             out["requested_guide"] = guide_doc.get("requested_guide", clean_guide)
             out["unknown_guide_fallback"] = True
+
+    from cosmos_mcp.core.env_profile import get_env_status_summary, refresh_environment
+
+    st_root_env = g.effective_state_root()
+    if refresh_env:
+        out["env_status"] = refresh_environment(st_root_env, product_root=g.product_root)
+        out["env_refreshed"] = True
+    else:
+        out["env_status"] = get_env_status_summary(st_root_env)
 
     _attach_inspect(out)
     return out

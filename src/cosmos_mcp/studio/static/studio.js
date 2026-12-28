@@ -2092,6 +2092,14 @@
           : " · 支持保留公网隧道平滑升级";
       $("studio-update-sub").textContent = "当前版本 v" + curVer + updSuffix;
     }
+    if ($("studio-env-sub") && doc.env_status) {
+      var es = doc.env_status;
+      var hostPart = es.host_env_loaded
+        ? "宿主机快照已缓存 " + (es.host_env_count || 0) + " 项" + (es.host_env_shell ? "（" + es.host_env_shell + "）" : "")
+        : "宿主机快照尚未探测（首次执行命令或点击刷新时加载）";
+      var customPart = " · 自定义文件 " + (es.custom_env_count || 0) + " 项" + (es.custom_env_file ? "（" + es.custom_env_file + "）" : "");
+      $("studio-env-sub").textContent = hostPart + customPart;
+    }
 
     var lockPanel = $("remote-lock-panel");
     var mainContent = $("studio-main-content");
@@ -5455,6 +5463,59 @@
       });
     }
 
+
+    if ($("refresh-env-btn")) {
+      $("refresh-env-btn").addEventListener("click", function () {
+        var rBtn = $("refresh-env-btn");
+        var eBox = $("studio-env-status-box");
+        rBtn.disabled = true;
+        rBtn.textContent = "正在刷新…";
+        apiFetch("/api/studio/env/refresh", {
+          method: "POST",
+          body: {},
+        })
+          .then(function (d) {
+            rBtn.disabled = false;
+            rBtn.textContent = "刷新环境变量";
+            if (!d || !d.ok) {
+              var errText = (d && (d.message || d.error)) || "刷新环境变量失败。";
+              if (eBox) {
+                eBox.style.display = "block";
+                eBox.className = "callout callout-warn";
+                eBox.textContent = errText;
+              }
+              showToast(errText, true);
+              return;
+            }
+            var es = d.env_status || {};
+            if ($("studio-env-sub")) {
+              var hPart = es.host_env_loaded
+                ? "宿主机快照已缓存 " + (es.host_env_count || 0) + " 项" + (es.host_env_shell ? "（" + es.host_env_shell + "）" : "")
+                : "宿主机快照未加载";
+              var cPart = " · 自定义文件 " + (es.custom_env_count || 0) + " 项" + (es.custom_env_file ? "（" + es.custom_env_file + "）" : "");
+              $("studio-env-sub").textContent = hPart + cPart;
+            }
+            var okMsg = d.message || "已刷新环境变量。";
+            if (eBox) {
+              eBox.style.display = "block";
+              eBox.className = es.host_env_error ? "callout callout-warn" : "callout callout-ok";
+              eBox.textContent = okMsg;
+            }
+            showToast(okMsg, false);
+          })
+          .catch(function (e) {
+            rBtn.disabled = false;
+            rBtn.textContent = "刷新环境变量";
+            var catchMsg = "刷新环境变量失败：" + (e && e.message ? e.message : e);
+            if (eBox) {
+              eBox.style.display = "block";
+              eBox.className = "callout callout-warn";
+              eBox.textContent = catchMsg;
+            }
+            showToast(catchMsg, true);
+          });
+      });
+    }
 
     var pendingUpdateAllowTunnelRestart = false;
     if ($("check-update-btn")) {

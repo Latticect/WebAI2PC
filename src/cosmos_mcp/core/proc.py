@@ -1388,6 +1388,19 @@ def build_subprocess_env(
         product_root=eff_guard.product_root,
     )
 
+    from cosmos_mcp.core.env_profile import merge_host_and_custom_env
+
+    env, custom_path_dirs, host_path_dirs = merge_host_and_custom_env(
+        env,
+        state_root=st_root,
+        product_root=eff_guard.product_root,
+        exclude_venv=exclude_v,
+    )
+    _env_set_ci(env, "PYTHONIOENCODING", "utf-8")
+    _env_set_ci(env, "PYTHONUTF8", "1")
+    _env_pop_ci(env, "PYTHONHOME")
+    _env_pop_ci(env, "VIRTUAL_ENV")
+
     tc_dirs = [d for d in get_discovered_toolchain_dirs() if Path(d).is_dir()]
     env_root, head_dirs, is_venv, is_conda = _env_runtime_dirs_for_python(chosen_py)
     if env_root is not None:
@@ -1399,8 +1412,23 @@ def build_subprocess_env(
             _env_set_ci(env, "CONDA_PREFIX", str(env_root))
             _env_set_ci(env, "CONDA_DEFAULT_ENV", env_root.name)
     head_parts = [str(p) for p in head_dirs]
-    merged_parts = head_parts + ([cleaned_path] if cleaned_path else []) + tc_dirs
-    _env_set_ci(env, "PATH", sep.join(dict.fromkeys(p for p in sep.join(merged_parts).split(sep) if p)))
+    merged_parts = (
+        head_parts
+        + custom_path_dirs
+        + host_path_dirs
+        + ([cleaned_path] if cleaned_path else [])
+        + tc_dirs
+    )
+    _seen_path_keys: Set[str] = set()
+    _dedup_path_list: List[str] = []
+    for _p in sep.join(merged_parts).split(sep):
+        if not _p:
+            continue
+        _pk = os.path.normcase(_p) if sys.platform == "win32" else _p
+        if _pk not in _seen_path_keys:
+            _seen_path_keys.add(_pk)
+            _dedup_path_list.append(_p)
+    _env_set_ci(env, "PATH", sep.join(_dedup_path_list))
 
     # Inject `src` layout onto PYTHONPATH if target project uses `src/<pkg>/__init__.py`
     cand_roots: List[Path] = []

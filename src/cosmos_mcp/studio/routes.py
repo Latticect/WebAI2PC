@@ -5221,6 +5221,12 @@ def mount_standalone_status_ui(
             conn_d = snap.get("connection")
             if isinstance(conn_d, dict):
                 conn_d["connection_password"] = ""
+        try:
+            from cosmos_mcp.core.env_profile import get_env_status_summary
+
+            snap["env_status"] = get_env_status_summary(policy.state_root)
+        except Exception:
+            pass
         return snap
 
     async def standalone_root(request: Request) -> Response:
@@ -7935,6 +7941,166 @@ def mount_standalone_status_ui(
         )
         return _json_with_optional_cookie(res, request, minted)
 
+    async def studio_env_get_ep(request: Request) -> Response:
+        err_resp, minted = _check_studio_auth(
+            request,
+            {
+                "csrf": request.headers.get("x-studio-csrf")
+                or request.headers.get("x-localpc-csrf")
+                or request.query_params.get("csrf")
+                or "",
+            },
+        )
+        if err_resp is not None:
+            return err_resp
+        from cosmos_mcp.core.env_profile import get_env_status_summary, list_custom_env_vars
+        from cosmos_mcp.core.guard import redact_sensitive_output
+
+        pm_env = _get_proc_mgr()
+        g_env = getattr(pm_env, "guard", None) if pm_env is not None else None
+        redact_fn = getattr(g_env, "redact_sensitive_output", None) if g_env is not None else None
+        if not callable(redact_fn):
+            redact_fn = redact_sensitive_output
+        env_status = get_env_status_summary(policy.state_root)
+        custom_env = list_custom_env_vars(policy.state_root, redact_fn=redact_fn)
+        return _json_with_optional_cookie(
+            {"ok": True, "env_status": env_status, "custom_env": custom_env},
+            request,
+            minted,
+        )
+
+    async def studio_env_refresh_ep(request: Request) -> Response:
+        data, _ = await _parse_request_data(request)
+        if data is None:
+            data = {}
+        err_resp, minted = _check_studio_auth(request, data)
+        if err_resp is not None:
+            return err_resp
+        from cosmos_mcp.core.env_profile import refresh_environment
+
+        pm_env = _get_proc_mgr()
+        g_env = getattr(pm_env, "guard", None) if pm_env is not None else None
+        prod_root = getattr(g_env, "product_root", None) if g_env is not None else None
+        env_status = await asyncio.to_thread(
+            refresh_environment,
+            policy.state_root,
+            product_root=prod_root,
+        )
+        msg = (
+            f"已刷新环境变量：宿主机快照 {env_status.get('host_env_count', 0)} 项，"
+            f"自定义文件 {env_status.get('custom_env_count', 0)} 项。"
+        )
+        if env_status.get("host_env_error"):
+            msg += f"（探测提示：{env_status['host_env_error']}）"
+        return _json_with_optional_cookie(
+            {"ok": True, "env_refreshed": True, "env_status": env_status, "message": msg},
+            request,
+            minted,
+        )
+
+    async def studio_env_post_ep(request: Request) -> Response:
+        data, _ = await _parse_request_data(request)
+        if data is None:
+            return JSONResponse({"ok": False, "error": "请求格式无效。"}, status_code=400)
+        err_resp, minted = _check_studio_auth(request, data)
+        if err_resp is not None:
+            return err_resp
+        from cosmos_mcp.core.env_profile import (
+            clear_custom_env_vars,
+            get_env_status_summary,
+            list_custom_env_vars,
+            refresh_environment,
+            set_custom_env_vars,
+            unset_custom_env_vars,
+        )
+        from cosmos_mcp.core.guard import redact_sensitive_output
+
+        pm_env = _get_proc_mgr()
+        g_env = getattr(pm_env, "guard", None) if pm_env is not None else None
+        prod_root = getattr(g_env, "product_root", None) if g_env is not None else None
+        redact_fn = getattr(g_env, "redact_sensitive_output", None) if g_env is not None else None
+        if not callable(redact_fn):
+            redact_fn = redact_sensitive_output
+
+        act = str(data.get("action") or "list").strip().lower()
+        if act == "refresh":
+            env_status = await asyncio.to_thread(
+                refresh_environment,
+                policy.state_root,
+                product_root=prod_root,
+            )
+            custom_env = await asyncio.to_thread(list_custom_env_vars, policy.state_root, redact_fn=redact_fn)
+            return _json_with_optional_cookie(
+                {"ok": True, "action": "refresh", "env_refreshed": True, "env_status": env_status, "custom_env": custom_env},
+                request,
+                minted,
+            )
+        if act == "list":
+            custom_env = await asyncio.to_thread(list_custom_env_vars, policy.state_root, redact_fn=redact_fn)
+            env_status = get_env_status_summary(policy.state_root)
+            return _json_with_optional_cookie(
+                {"ok": True, "action": "list", "env_status": env_status, "custom_env": custom_env},
+                request,
+                minted,
+            )
+        if act == "set":
+            vars_map = data.get("vars") if "vars" in data else data.get("env_vars")
+            if not isinstance(vars_map, Mapping) or not vars_map:
+                return _json_with_optional_cookie(
+                    {
+                        "ok": False,
+                        "action": "set",
+                        "error_code": "INVALID_PARAMETER",
+                        "error": "`vars` 必须为非空对象。",
+                    },
+                    request,
+                    minted,
+                    status_code=400,
+                )
+            replace_all = parse_bool_flag(data.get("replace_all"), default=False)
+            op_res = await asyncio.to_thread(
+                set_custom_env_vars,
+                policy.state_root,
+                vars_map,
+                replace_all=replace_all,
+            )
+            if not op_res.get("ok"):
+                return _json_with_optional_cookie(op_res, request, minted, status_code=400)
+            custom_env = await asyncio.to_thread(list_custom_env_vars, policy.state_root, redact_fn=redact_fn)
+            env_status = get_env_status_summary(policy.state_root)
+            return _json_with_optional_cookie(
+                {**op_res, "env_status": env_status, "custom_env": custom_env},
+                request,
+                minted,
+            )
+        if act == "unset":
+            keys_list = data.get("keys") if "keys" in data else data.get("env_keys")
+            op_res = await asyncio.to_thread(unset_custom_env_vars, policy.state_root, keys_list)
+            if not op_res.get("ok"):
+                return _json_with_optional_cookie(op_res, request, minted, status_code=400)
+            custom_env = await asyncio.to_thread(list_custom_env_vars, policy.state_root, redact_fn=redact_fn)
+            env_status = get_env_status_summary(policy.state_root)
+            return _json_with_optional_cookie(
+                {**op_res, "env_status": env_status, "custom_env": custom_env},
+                request,
+                minted,
+            )
+        if act == "clear":
+            op_res = await asyncio.to_thread(clear_custom_env_vars, policy.state_root)
+            custom_env = await asyncio.to_thread(list_custom_env_vars, policy.state_root, redact_fn=redact_fn)
+            env_status = get_env_status_summary(policy.state_root)
+            return _json_with_optional_cookie(
+                {**op_res, "env_status": env_status, "custom_env": custom_env},
+                request,
+                minted,
+            )
+        return _json_with_optional_cookie(
+            {"ok": False, "error": f"不支持的环境变量操作：{act!r}"},
+            request,
+            minted,
+            status_code=400,
+        )
+
     async def studio_service_control_ep(request: Request) -> Response:
         data, _ = await _parse_request_data(request)
         if data is None:
@@ -9604,6 +9770,9 @@ def mount_standalone_status_ui(
         Route("/api/studio/recovery", endpoint=studio_recovery_ep, methods=["GET", "POST"]),
         Route("/api/studio/recovery/diff", endpoint=studio_recovery_diff_ep, methods=["GET"]),
         Route("/api/studio/service-control", endpoint=studio_service_control_ep, methods=["POST"]),
+        Route("/api/studio/env", endpoint=studio_env_get_ep, methods=["GET"]),
+        Route("/api/studio/env", endpoint=studio_env_post_ep, methods=["POST"]),
+        Route("/api/studio/env/refresh", endpoint=studio_env_refresh_ep, methods=["POST"]),
         Route("/api/studio/update", endpoint=studio_update_ep, methods=["GET", "POST"]),
         Route("/api/studio/uninstall", endpoint=studio_uninstall_ep, methods=["POST"]),
         Route("/api/studio/skills/{subpath:path}", endpoint=studio_skills_ep, methods=["GET", "POST"]),

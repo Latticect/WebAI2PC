@@ -17,12 +17,14 @@ windowless (`CREATE_NO_WINDOW`) Git operations with:
 """
 from __future__ import annotations
 
+import contextvars
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from cosmos_mcp.core.guard import (
@@ -185,14 +187,52 @@ def _coerce_paths(raw: Any) -> Tuple[List[str], Optional[str]]:
     return cleaned, None
 
 
-def _git_env() -> Dict[str, str]:
-    env = dict(os.environ)
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    env["GCM_INTERACTIVE"] = "never"
-    env["GIT_PAGER"] = "cat"
-    env["LC_ALL"] = "C.UTF-8"
-    env["LANG"] = "C.UTF-8"
-    env["PYTHONUTF8"] = "1"
+_GIT_ENV_SCOPE: contextvars.ContextVar[Tuple[Optional[Path], Optional[Path]]] = contextvars.ContextVar(
+    "_cosmos_git_env_scope",
+    default=(None, None),
+)
+
+
+def _git_env(
+    state_root: Optional[Path] = None,
+    product_root: Optional[Path] = None,
+    *,
+    readonly: bool = False,
+    case_insensitive: Optional[bool] = None,
+) -> Dict[str, str]:
+    from cosmos_mcp.core.env_profile import get_env_ci, merge_host_and_custom_env, set_env_ci
+
+    sc_state, sc_prod = _GIT_ENV_SCOPE.get()
+    eff_state = state_root if state_root is not None else sc_state
+    eff_prod = product_root if product_root is not None else sc_prod
+    eff_ci = (sys.platform == "win32") if case_insensitive is None else bool(case_insensitive)
+    base = dict(os.environ)
+    env, custom_path_dirs, host_path_dirs = merge_host_and_custom_env(
+        base,
+        state_root=eff_state,
+        product_root=eff_prod,
+        include_custom_env=(not readonly),
+    )
+    sep = os.pathsep
+    existing_path = get_env_ci(env, "PATH", "", case_insensitive=eff_ci)
+    path_parts = custom_path_dirs + host_path_dirs + ([existing_path] if existing_path else [])
+    seen_p = set()
+    dedup_p: List[str] = []
+    for part in sep.join(path_parts).split(sep):
+        if not part:
+            continue
+        pk = part.lower() if eff_ci else part
+        if pk not in seen_p:
+            seen_p.add(pk)
+            dedup_p.append(part)
+    if dedup_p:
+        set_env_ci(env, "PATH", sep.join(dedup_p), case_insensitive=eff_ci)
+    set_env_ci(env, "GIT_TERMINAL_PROMPT", "0", case_insensitive=eff_ci)
+    set_env_ci(env, "GCM_INTERACTIVE", "never", case_insensitive=eff_ci)
+    set_env_ci(env, "GIT_PAGER", "cat", case_insensitive=eff_ci)
+    set_env_ci(env, "LC_ALL", "C.UTF-8", case_insensitive=eff_ci)
+    set_env_ci(env, "LANG", "C.UTF-8", case_insensitive=eff_ci)
+    set_env_ci(env, "PYTHONUTF8", "1", case_insensitive=eff_ci)
     return env
 
 
@@ -225,7 +265,7 @@ def _run_git_raw(
     argv = [git_exe, *prefix, "-C", str(repo_dir), *args]
     run_kw: Dict[str, Any] = {
         "capture_output": True,
-        "env": _git_env(),
+        "env": _git_env(readonly=readonly),
         "timeout": max(3.0, min(float(timeout_seconds), 120.0)),
         "creationflags": win32_no_window_flags(),
     }
@@ -540,6 +580,89 @@ def run_git_ops(
             "error": "`git` executable was not found on PATH.",
         }
 
+    scope_tok = _GIT_ENV_SCOPE.set((g.effective_state_root(), g.product_root))
+    try:
+        return _run_git_ops_scoped(
+            act=act,
+            is_write=is_write,
+            git_exe=git_exe,
+            g=g,
+            cwd=cwd,
+            paths=paths,
+            staged=staged,
+            base_ref=base_ref,
+            target_ref=target_ref,
+            context_lines=context_lines,
+            max_chars=max_chars,
+            limit=limit,
+            ref=ref,
+            author=author,
+            grep=grep,
+            since=since,
+            all=all,
+            message=message,
+            amend=amend,
+            allow_empty=allow_empty,
+            remote=remote,
+            branch=branch,
+            new_name=new_name,
+            create=create,
+            start_point=start_point,
+            set_upstream=set_upstream,
+            force_with_lease=force_with_lease,
+            force=force,
+            confirm_protected=confirm_protected,
+            ff_only=ff_only,
+            rebase=rebase,
+            stash_action=stash_action,
+            stash_ref=stash_ref,
+            include_untracked=include_untracked,
+            branch_action=branch_action,
+            timeout_seconds=timeout_seconds,
+        )
+    finally:
+        _GIT_ENV_SCOPE.reset(scope_tok)
+
+
+def _run_git_ops_scoped(
+    *,
+    act: str,
+    is_write: bool,
+    git_exe: str,
+    g: WorkspaceGuard,
+    cwd: Union[Path, str],
+    paths: Any,
+    staged: bool,
+    base_ref: str,
+    target_ref: str,
+    context_lines: int,
+    max_chars: int,
+    limit: int,
+    ref: str,
+    author: str,
+    grep: str,
+    since: str,
+    all: bool,
+    message: str,
+    amend: bool,
+    allow_empty: bool,
+    remote: str,
+    branch: str,
+    new_name: str,
+    create: bool,
+    start_point: str,
+    set_upstream: bool,
+    force_with_lease: bool,
+    force: bool,
+    confirm_protected: bool,
+    ff_only: bool,
+    rebase: bool,
+    stash_action: str,
+    stash_ref: str,
+    include_untracked: bool,
+    branch_action: str,
+    timeout_seconds: float,
+) -> Dict[str, Any]:
     repo_root, repo_err = _resolve_git_repo(cwd, g, git_exe, write_mode=is_write)
     if repo_err is not None or repo_root is None:
         return {**(repo_err or {"ok": False, "error": "Failed to resolve Git repository."}), "action": act}

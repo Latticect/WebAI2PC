@@ -1068,6 +1068,20 @@
               </div>
 
               <div class="settings-group">
+                <div class="settings-group-title">命令执行环境变量</div>
+                <div class="setting-row" style="flex-wrap:wrap;gap:10px;">
+                  <div class="setting-row-text" style="flex:1 1 220px;">
+                    <div class="setting-row-title">宿主机 Shell / 系统环境快照与自定义变量</div>
+                    <div class="setting-row-sub" id="studio-env-sub">自动缓存 ~/.bashrc、~/.profile、~/.zshrc 或系统环境变量，并注入 custom_env.json</div>
+                  </div>
+                  <div class="ws-actions">
+                    <button type="button" class="btn btn-tonal btn-sm" id="refresh-env-btn">刷新环境变量</button>
+                  </div>
+                </div>
+                <div id="studio-env-status-box" class="callout callout-info" style="display:none;margin-top:8px;font-size:12.5px;"></div>
+              </div>
+
+              <div class="settings-group">
                 <div class="settings-group-title">系统运行行为</div>
                 <div class="settings-rows-list">
                   <label class="setting-row">
