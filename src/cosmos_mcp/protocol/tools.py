@@ -785,6 +785,7 @@ def build_core_tools(
         inspect: str = "",
         inspect_filter: str = "",
         inspect_limit: int = 40,
+        refresh_env: bool = False,
         check_update: bool = False,
         rules_path: str = "",
         reset_rules_cache: Any = False,
@@ -836,6 +837,7 @@ def build_core_tools(
             inspect=inspect,
             inspect_filter=inspect_filter,
             inspect_limit=inspect_limit,
+            refresh_env=bool(refresh_env),
             allow_open_page=(not is_ro_ctx),
             open_blocked_reason=blocked_reason,
             proc_mgr=pm,
@@ -1504,11 +1506,38 @@ def build_core_tools(
         commands: Any = None,
         mode: str = "parallel",
         fail_fast: bool = True,
+        env_action: str = "",
+        env_vars: Any = None,
+        env_keys: Any = None,
+        replace_all: bool = False,
         caller: str = "",
     ) -> Dict[str, Any]:
         _ = caller
+        eff_env_act = str(env_action or "").strip().lower()
+        if not eff_env_act and env_vars is not None and env_vars != "":
+            eff_env_act = "set"
+        elif not eff_env_act and env_keys is not None and env_keys != "":
+            eff_env_act = "unset"
+
+        env_res: Optional[Dict[str, Any]] = None
+        if eff_env_act:
+            env_res = await asyncio.to_thread(
+                exec_ops.manage_env,
+                eff_env_act,
+                env_vars=env_vars,
+                env_keys=env_keys,
+                replace_all=bool(replace_all),
+                guard=g,
+                proc_mgr=pm,
+            )
+            if not env_res.get("ok"):
+                return env_res
+            has_cmd = bool(str(command or "").strip()) or (commands is not None and commands != "")
+            if not has_cmd:
+                return env_res
+
         if commands is not None and commands != "":
-            return await exec_ops.run_commands_batch(
+            cmd_res = await exec_ops.run_commands_batch(
                 commands=commands,
                 mode=mode,
                 fail_fast=bool(fail_fast),
@@ -1518,6 +1547,9 @@ def build_core_tools(
                 proc_mgr=pm,
                 guard=g,
             )
+            if env_res is not None and isinstance(cmd_res, dict):
+                cmd_res = {**cmd_res, "env_result": env_res}
+            return cmd_res
         if not str(command or "").strip():
             return {
                 "ok": False,
@@ -1526,9 +1558,9 @@ def build_core_tools(
                 "stdout": "",
                 "stderr": "",
                 "error_code": "INVALID_PARAMETER",
-                "error": "Provide either `command` or non-empty `commands` for run_command.",
+                "error": "Provide either `command` or non-empty `commands` (or `env_action`/`env_vars`) for run_command.",
             }
-        return await exec_ops.run_command(
+        cmd_res = await exec_ops.run_command(
             command=command,
             cwd=cwd,
             timeout_seconds=timeout_seconds,
@@ -1536,6 +1568,9 @@ def build_core_tools(
             proc_mgr=pm,
             guard=g,
         )
+        if env_res is not None and isinstance(cmd_res, dict):
+            cmd_res = {**cmd_res, "env_result": env_res}
+        return cmd_res
 
     async def _h_run_python(
         code: str,
@@ -2509,6 +2544,11 @@ def build_core_tools(
                     "Optional max items returned for 'ports' or 'processes' inspect (1..200, default 40).",
                     default=40,
                 ),
+                "refresh_env": _prop(
+                    "boolean",
+                    "Optional: set true to re-probe host login shell / Windows system environment variables and reload custom_env.json.",
+                    default=False,
+                ),
                 "check_update": _prop(
                     "boolean",
                     "Optional read-only flag (default false) to check GitHub for newer Cosmos MCP releases or commits.",
@@ -2786,10 +2826,15 @@ def build_core_tools(
             handler=_h_run_command,
             safety_band=SafetyBand.WORKSPACE_EXEC,
             title="Run Terminal Command",
-            description="Execute a single or batched (`commands` up to 8 in `parallel` or `sequential` mode) headless terminal command (`CREATE_NO_WINDOW`) with automatic promotion to `bg_command` on long tasks.",
+            description=(
+                "Execute a single or batched (`commands` up to 8 in `parallel` or `sequential` mode) headless terminal command "
+                "(`CREATE_NO_WINDOW`) with host shell/system env snapshot injection and automatic promotion to `bg_command` on long tasks. "
+                "Optionally pass `env_action` (`list|set|unset|clear|refresh`), `env_vars`, `env_keys`, or `replace_all` to manage persistent "
+                "AI custom environment variables stored in `custom_env.json` and injected into every command."
+            ),
             input_schema=_obj_schema(
                 {
-                    "command": _prop("string", "Shell command to execute (omit when passing `commands`)", default=""),
+                    "command": _prop("string", "Shell command to execute (omit when passing `commands` or only managing env)", default=""),
                     "commands": _prop(
                         "array",
                         "Optional batch command list (1 to 8 items, each a command object or string)",
@@ -2809,6 +2854,26 @@ def build_core_tools(
                     "cwd": _prop("string", "Working directory", default=""),
                     "timeout_seconds": _prop("number", "Max timeout seconds", default=90.0),
                     "sync_wait_cap_sec": _prop("number", "Foreground wait cap before background promotion"),
+                    "env_action": _prop(
+                        "string",
+                        "Optional env operation: list|set|unset|clear|refresh (inferred as 'set'/'unset' when env_vars/env_keys is provided)",
+                        enum=["", "list", "set", "unset", "clear", "refresh"],
+                        default="",
+                    ),
+                    "env_vars": _prop(
+                        "object",
+                        "Optional mapping of custom environment variable names to string values to persist in custom_env.json",
+                    ),
+                    "env_keys": _prop(
+                        "array",
+                        "Optional list of custom environment variable names to remove when env_action='unset'",
+                        items={"type": "string"},
+                    ),
+                    "replace_all": _prop(
+                        "boolean",
+                        "When env_action='set', replace all existing custom_env.json entries instead of merging (default False)",
+                        default=False,
+                    ),
                 },
             ),
             param_aliases={"cmd": "command", "workdir": "cwd"},

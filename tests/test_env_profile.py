@@ -1,0 +1,465 @@
+from __future__ import annotations
+
+import ast
+import asyncio
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
+from typing import Any, Dict, Tuple
+
+import pytest
+from starlette.testclient import TestClient
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SRC_ROOT = REPO_ROOT / "src"
+if str(SRC_ROOT) not in sys.path:
+    sys.path.insert(0, str(SRC_ROOT))
+
+from cosmos_mcp.core import env_profile, exec as exec_ops, git_ops  # noqa: E402
+from cosmos_mcp.core.config import DEFAULT_CORE_TOOLS, LiveRuntimePolicy  # noqa: E402
+from cosmos_mcp.core.guard import WorkspaceGuard  # noqa: E402
+from cosmos_mcp.core.proc import ProcessManager  # noqa: E402
+from cosmos_mcp.launcher.app import create_standalone_app  # noqa: E402
+from cosmos_mcp.protocol.dispatcher import KernelDispatcher  # noqa: E402
+from cosmos_mcp.protocol.tools import build_core_tools  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _reset_env_cache_fixture() -> Any:
+    env_profile.reset_host_env_cache()
+    yield
+    env_profile.reset_host_env_cache()
+
+
+def _build_dispatcher(
+    ws_dir: Path,
+    state_dir: Path,
+    *,
+    tier: str = "tier3_workspace_dev",
+) -> Tuple[LiveRuntimePolicy, KernelDispatcher, WorkspaceGuard, ProcessManager]:
+    guard = WorkspaceGuard(
+        workspace_roots=[ws_dir],
+        restrict_to_workspace=(tier != "tier4_full_power"),
+        state_root=state_dir,
+        tool_prefix="pc",
+    )
+    proc_mgr = ProcessManager(guard=guard, state_root=state_dir)
+    cfg_path = state_dir / "config" / "service.json"
+    policy = LiveRuntimePolicy(
+        tier_key=tier,
+        workspace_roots=[ws_dir],
+        cfg_path=cfg_path,
+        state_root=state_dir,
+        guard=guard,
+    )
+    guard.policy = policy
+    dispatcher = KernelDispatcher(policy)
+    specs, hooks = build_core_tools(
+        guard=guard,
+        proc_mgr=proc_mgr,
+        policy=policy,
+        policy_getter=lambda: {
+            "prefix": policy.eff_prefix,
+            "tier": policy.short_tier_code,
+            "workspace": policy.workspace,
+            "toolset_profile": policy.toolset_profile,
+            "python_path": policy.python_path,
+            "exposed_tools": [sp.base_name for sp in dispatcher.active_tool_specs()],
+        },
+    )
+    dispatcher.register_tools(specs)
+    for hk in hooks:
+        dispatcher.add_execution_hook(hk)
+    return policy, dispatcher, guard, proc_mgr
+
+
+def test_env_profile_is_pure_stdlib() -> None:
+    rel = "src/cosmos_mcp/core/env_profile.py"
+    stdlib_names = set(sys.stdlib_module_names) | {"__future__", "cosmos_mcp", "winreg", "pwd"}
+    tree = ast.parse((REPO_ROOT / rel).read_text(encoding="utf-8"), filename=rel)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for al in node.names:
+                top = al.name.split(".")[0]
+                assert top in stdlib_names, f"Non-stdlib import `{al.name}` in {rel}"
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            top = node.module.split(".")[0]
+            assert top in stdlib_names, f"Non-stdlib import `{node.module}` in {rel}"
+
+
+def test_parse_delimited_env_json_and_ephemeral_filtering() -> None:
+    begin = "__BEGIN_TEST__"
+    end = "__END_TEST__"
+    noisy = (
+        "Welcome to Ubuntu MOTD\n"
+        f"{begin}"
+        + json.dumps(
+            {
+                "MY_APP_VAR": "hello-你好",
+                "MULTILINE": "line1\nline2",
+                "SHLVL": "3",
+                "COSMOS_SECRET_FLAG": "should_drop",
+                "LOCALPC_FAKE": "should_drop",
+                "PYTEST_CURRENT_TEST": "should_drop",
+                "VIRTUAL_ENV": "/tmp/internal-venv",
+                "PYTHONHOME": "/tmp/bad-home",
+            }
+        )
+        + f"{end}\n"
+        "trailing shell notice\n"
+    )
+    parsed = env_profile.parse_delimited_env_json(noisy, begin, end)
+    assert parsed is not None
+    assert parsed["MY_APP_VAR"] == "hello-你好"
+    assert parsed["MULTILINE"] == "line1\nline2"
+
+    # Also verifies last begin marker wins if an rc file echoed an earlier token
+    dup_noisy = f"{begin}{{bad{begin}" + json.dumps({"OK_VAR": "1"}) + f"{end}"
+    assert env_profile.parse_delimited_env_json(dup_noisy, begin, end) == {"OK_VAR": "1"}
+
+    # Missing marker returns None
+    assert env_profile.parse_delimited_env_json("no markers here", begin, end) is None
+
+    # Filter drops ephemeral / reserved keys
+    filtered = env_profile._filter_host_probe_env(parsed)
+    assert filtered["MY_APP_VAR"] == "hello-你好"
+    assert filtered["MULTILINE"] == "line1\nline2"
+    for dropped in ("SHLVL", "COSMOS_SECRET_FLAG", "LOCALPC_FAKE", "PYTEST_CURRENT_TEST", "VIRTUAL_ENV", "PYTHONHOME"):
+        assert dropped not in filtered
+
+
+def test_merge_windows_registry_and_profile_env() -> None:
+    machine = {
+        "Path": r"C:\Windows\System32;C:\Program Files\Git\cmd",
+        "FOO": "machine",
+        "APP_HOME": r"C:\Apps",
+        "EXPANDED": r"%APP_HOME%\bin",
+    }
+    user = {
+        "PATH": r"c:\program files\git\cmd;C:\Users\dev\.cargo\bin;%APP_HOME%\tools",
+        "foo": "user",
+        "USER_ONLY": "u1",
+    }
+    profile = {
+        "Path": r"C:\Users\dev\.bun\bin;C:\Users\dev\.cargo\bin",
+        "FOO": "profile",
+        "PROF_ONLY": "p1",
+    }
+    merged = env_profile.merge_windows_registry_and_profile_env(machine, user, profile)
+    assert merged["FOO"] == "profile"
+    assert merged["USER_ONLY"] == "u1"
+    assert merged["PROF_ONLY"] == "p1"
+    assert merged["EXPANDED"] == r"C:\Apps\bin"
+    parts = merged["PATH"].split(";")
+    assert r"C:\Windows\System32" in parts
+    assert r"C:\Apps\tools" in parts
+    assert r"C:\Users\dev\.bun\bin" in parts
+    # Case-insensitive dedup keeps first occurrence
+    assert sum(1 for p in parts if p.lower() == r"c:\program files\git\cmd") == 1
+    assert sum(1 for p in parts if p.lower() == r"c:\users\dev\.cargo\bin") == 1
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX login shell test")
+def test_posix_login_shell_probe_cache_and_refresh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    custom_bin = tmp_path / "custom_bin"
+    custom_bin.mkdir()
+    ws_dir = tmp_path / "ws"
+    ws_dir.mkdir()
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+
+    # Write profiles for both zsh and bash so test works regardless of default shell
+    for rc_name in (".profile", ".bash_profile", ".bashrc", ".zprofile", ".zshrc"):
+        (fake_home / rc_name).write_text(
+            f'export COSMOS_TEST_RC_VAR="v1_from_rc"\n'
+            f'export CUSTOM_RC_VAR="v1_from_rc"\n'
+            f'export PATH="{custom_bin}:$PATH"\n',
+            encoding="utf-8",
+        )
+
+    bash_exe = shutil.which("bash") or "/bin/bash"
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("SHELL", bash_exe)
+    monkeypatch.delenv("COSMOS_DISABLE_HOST_ENV_PROBE", raising=False)
+    monkeypatch.delenv("CUSTOM_RC_VAR", raising=False)
+
+    guard = WorkspaceGuard(workspace_roots=[ws_dir], restrict_to_workspace=True, state_root=state_dir)
+    pm = ProcessManager(guard=guard, state_root=state_dir)
+
+    # First execution captures v1 snapshot and injects custom_bin into PATH
+    res_cmd = asyncio.run(
+        exec_ops.run_command(
+            'printf "%s|%s" "$CUSTOM_RC_VAR" "$PATH"',
+            cwd=ws_dir,
+            proc_mgr=pm,
+            guard=guard,
+        )
+    )
+    assert res_cmd["ok"] is True
+    assert res_cmd["stdout"].startswith("v1_from_rc|")
+    assert str(custom_bin) in res_cmd["stdout"]
+
+    # run_python also receives the host env snapshot
+    res_py = asyncio.run(
+        exec_ops.run_python(
+            'import os; print(os.environ.get("CUSTOM_RC_VAR", ""), end="")',
+            cwd=ws_dir,
+            proc_mgr=pm,
+            guard=guard,
+        )
+    )
+    assert res_py["ok"] is True
+    assert res_py["stdout"] == "v1_from_rc"
+
+    # Reserved COSMOS_* keys from rc must NOT leak into child env
+    res_blk = asyncio.run(
+        exec_ops.run_python(
+            'import os; print(os.environ.get("COSMOS_TEST_RC_VAR", "MISSING"), end="")',
+            cwd=ws_dir,
+            proc_mgr=pm,
+            guard=guard,
+        )
+    )
+    assert res_blk["ok"] is True
+    assert res_blk["stdout"] == "MISSING"
+
+    # Update rc files to v2 -> still cached as v1 before refresh
+    for rc_name in (".profile", ".bash_profile", ".bashrc", ".zprofile", ".zshrc"):
+        (fake_home / rc_name).write_text(
+            f'export CUSTOM_RC_VAR="v2_after_refresh"\n'
+            f'export PATH="{custom_bin}:$PATH"\n',
+            encoding="utf-8",
+        )
+    res_cached = asyncio.run(
+        exec_ops.run_python(
+            'import os; print(os.environ.get("CUSTOM_RC_VAR", ""), end="")',
+            cwd=ws_dir,
+            proc_mgr=pm,
+            guard=guard,
+        )
+    )
+    assert res_cached["stdout"] == "v1_from_rc"
+
+    # Refresh via get_status(refresh_env=True)
+    st = exec_ops.get_status(refresh_env=True, proc_mgr=pm, guard=guard)
+    assert st["env_refreshed"] is True
+    assert st["env_status"]["host_env_loaded"] is True
+
+    res_after = asyncio.run(
+        exec_ops.run_python(
+            'import os; print(os.environ.get("CUSTOM_RC_VAR", ""), end="")',
+            cwd=ws_dir,
+            proc_mgr=pm,
+            guard=guard,
+        )
+    )
+    assert res_after["stdout"] == "v2_after_refresh"
+
+
+def test_custom_env_crud_validation_and_injection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("COSMOS_DISABLE_HOST_ENV_PROBE", "1")
+    ws_dir = tmp_path / "ws"
+    ws_dir.mkdir()
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    extra_bin = tmp_path / "extra_bin"
+    extra_bin.mkdir()
+
+    guard = WorkspaceGuard(workspace_roots=[ws_dir], restrict_to_workspace=True, state_root=state_dir)
+    pm = ProcessManager(guard=guard, state_root=state_dir)
+
+    # Validation rejects invalid keys and blocked dangerous prefixes/keys
+    for bad_key in (
+        "1BAD",
+        "BAD-KEY",
+        "COSMOS_ENABLE_SANDBOX_HOOK",
+        "LOCALPC_L3_WORKSPACE",
+        "LD_PRELOAD",
+        "DYLD_INSERT_LIBRARIES",
+        "PYTHONSTARTUP",
+        "PYTHONHOME",
+        "BASH_ENV",
+    ):
+        r_bad = env_profile.set_custom_env_vars(state_dir, {bad_key: "x"})
+        assert r_bad["ok"] is False, f"Expected {bad_key} to be rejected"
+
+    # Set valid vars (including PATH)
+    r_set = env_profile.set_custom_env_vars(
+        state_dir,
+        {"AI_CUSTOM_TOKEN": "tok_abc_123", "AI_OVERRIDE": "from_custom", "PATH": str(extra_bin)},
+    )
+    assert r_set["ok"] is True
+    env_file = state_dir / "custom_env.json"
+    assert env_file.is_file()
+    if sys.platform != "win32":
+        mode = stat.S_IMODE(env_file.stat().st_mode)
+        assert mode == 0o600
+
+    # Custom env overrides os.environ
+    monkeypatch.setenv("AI_OVERRIDE", "from_os")
+
+    # Verify injection in run_python
+    res_py = asyncio.run(
+        exec_ops.run_python(
+            'import json, os; print(json.dumps({"t": os.environ.get("AI_CUSTOM_TOKEN"), "o": os.environ.get("AI_OVERRIDE"), "p": os.environ.get("PATH", "")}))',
+            cwd=ws_dir,
+            proc_mgr=pm,
+            guard=guard,
+        )
+    )
+    assert res_py["ok"] is True
+    payload = json.loads(res_py["stdout"])
+    assert payload["t"] == "tok_abc_123"
+    assert payload["o"] == "from_custom"
+    assert str(extra_bin) in payload["p"]
+
+    # Verify injection in bg_command
+    bg = exec_ops.bg_command(
+        action="start",
+        command=f'"{sys.executable}" -B -c "import os; print(os.environ.get(\'AI_CUSTOM_TOKEN\', \'\'))"',
+        cwd=ws_dir,
+        wait_seconds=5.0,
+        proc_mgr=pm,
+        guard=guard,
+    )
+    assert bg["ok"] is True
+    assert "tok_abc_123" in str(bg.get("tail") or bg.get("log_tail") or "")
+
+    # Verify replace_all, unset, clear
+    r_rep = env_profile.set_custom_env_vars(state_dir, {"ONLY_ONE": "yes"}, replace_all=True)
+    assert r_rep["ok"] is True
+    assert r_rep["keys"] == ["ONLY_ONE"]
+
+    r_uns = env_profile.unset_custom_env_vars(state_dir, ["ONLY_ONE"])
+    assert r_uns["ok"] is True
+    assert r_uns["count"] == 0
+
+    env_profile.set_custom_env_vars(state_dir, {"A": "1", "B": "2"})
+    r_clr = env_profile.clear_custom_env_vars(state_dir)
+    assert r_clr["ok"] is True
+    assert r_clr["count"] == 0
+
+
+def test_git_ops_receives_custom_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("COSMOS_DISABLE_HOST_ENV_PROBE", "1")
+    git_exe = shutil.which("git")
+    if not git_exe:
+        pytest.skip("git not installed")
+
+    ws_dir = tmp_path / "ws"
+    ws_dir.mkdir()
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    subprocess.run([git_exe, "init", "-b", "main"], cwd=ws_dir, check=True, capture_output=True)
+    env_profile.set_custom_env_vars(state_dir, {"GIT_AUTHOR_NAME": "CustomEnvBot"})
+
+    guard = WorkspaceGuard(workspace_roots=[ws_dir], restrict_to_workspace=True, state_root=state_dir)
+    res = git_ops.run_git_ops(action="status", cwd=ws_dir, guard=guard)
+    assert res["ok"] is True
+    built_env = git_ops._git_env(state_root=state_dir, product_root=guard.product_root)
+    assert built_env.get("GIT_AUTHOR_NAME") == "CustomEnvBot"
+
+
+def test_dispatcher_env_permissions_combined_call_and_18_tools(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("COSMOS_DISABLE_HOST_ENV_PROBE", "1")
+    ws_dir = tmp_path / "ws"
+    ws_dir.mkdir()
+
+    assert len(DEFAULT_CORE_TOOLS) == 18
+
+    # L3 can set and immediately execute in a single run_command call
+    _pol_l3, disp_l3, _g_l3, _pm_l3 = _build_dispatcher(ws_dir, tmp_path / "state_l3", tier="tier3_workspace_dev")
+    cmd_out, is_err = asyncio.run(
+        disp_l3.call_tool_raw(
+            "pc_run_command",
+            {
+                "env_action": "set",
+                "env_vars": {"COMBO_VAR": "instant_42"},
+                "command": f'"{sys.executable}" -B -c "import os; print(os.environ.get(\'COMBO_VAR\', \'\'))"',
+            },
+        )
+    )
+    assert is_err is False
+    assert cmd_out["ok"] is True
+    assert "instant_42" in cmd_out["stdout"]
+    assert cmd_out["env_result"]["ok"] is True
+
+    # L1 and L2 block mutating env actions; get_status(refresh_env=True) still allowed
+    for tier_key in ("L1", "L2"):
+        _pol_ro, disp_ro, _g_ro, _pm_ro = _build_dispatcher(ws_dir, tmp_path / f"state_{tier_key}", tier=tier_key)
+        res_blk, _ = asyncio.run(
+            disp_ro.call_tool_raw(
+                "pc_run_command",
+                {"env_action": "set", "env_vars": {"BAD": "1"}},
+            )
+        )
+        assert res_blk["ok"] is False
+        assert res_blk.get("error_code") == "ERR_TIER_DENIED"
+
+        res_st, _ = asyncio.run(disp_ro.call_tool_raw("pc_get_status", {"refresh_env": True}))
+        assert res_st["ok"] is True
+        assert res_st["env_refreshed"] is True
+        assert "env_status" in res_st
+
+    # /mcp/readonly endpoint blocks run_command(env_action="set")
+    res_ep_blk, _ = asyncio.run(
+        disp_l3.call_tool_raw(
+            "pc_run_command",
+            {"env_action": "set", "env_vars": {"BAD": "1"}},
+            readonly_only=True,
+        )
+    )
+    assert res_ep_blk["ok"] is False
+    assert res_ep_blk.get("blocked_by_readonly_endpoint") is True
+
+
+def test_studio_env_api_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("COSMOS_DISABLE_HOST_ENV_PROBE", "1")
+    st_dir = tmp_path / "st_studio"
+    ws_dir = tmp_path / "ws_studio"
+    ws_dir.mkdir(parents=True, exist_ok=True)
+    port = 18977
+    app = create_standalone_app(
+        state_dir=str(st_dir),
+        workspace=str(ws_dir),
+        tier="L3",
+        prefix="pc",
+        tunnel_mode="local",
+        port=port,
+    )
+    origin = f"http://127.0.0.1:{port}"
+    with TestClient(app, base_url=origin, client=("127.0.0.1", 53100)) as client:
+        st_doc = client.get("/api/studio/state").json()
+        assert "env_status" in st_doc
+        csrf = str(st_doc.get("csrf_token") or st_doc.get("csrf") or "")
+
+        r_get = client.get("/api/studio/env", headers={"X-Studio-CSRF": csrf})
+        assert r_get.status_code == 200, r_get.text
+        assert r_get.json()["ok"] is True
+
+        r_set = client.post(
+            "/api/studio/env",
+            json={"action": "set", "vars": {"STUDIO_ENV_KEY": "sv1"}, "csrf": csrf},
+            headers={"Origin": origin},
+        )
+        assert r_set.status_code == 200, r_set.text
+        assert r_set.json()["ok"] is True
+        assert r_set.json()["custom_env"]["vars"]["STUDIO_ENV_KEY"] == "sv1"
+
+        r_ref = client.post(
+            "/api/studio/env/refresh",
+            json={"csrf": csrf},
+            headers={"Origin": origin},
+        )
+        assert r_ref.status_code == 200, r_ref.text
+        assert r_ref.json()["ok"] is True
+        assert r_ref.json()["env_refreshed"] is True
+        assert r_ref.json()["env_status"]["custom_env_count"] == 1
