@@ -2093,12 +2093,7 @@
       $("studio-update-sub").textContent = "当前版本 v" + curVer + updSuffix;
     }
     if ($("studio-env-sub") && doc.env_status) {
-      var es = doc.env_status;
-      var hostPart = es.host_env_loaded
-        ? "宿主机快照已缓存 " + (es.host_env_count || 0) + " 项" + (es.host_env_shell ? "（" + es.host_env_shell + "）" : "")
-        : "宿主机快照尚未探测（首次执行命令或点击刷新时加载）";
-      var customPart = " · 自定义文件 " + (es.custom_env_count || 0) + " 项" + (es.custom_env_file ? "（" + es.custom_env_file + "）" : "");
-      $("studio-env-sub").textContent = hostPart + customPart;
+      $("studio-env-sub").textContent = formatEnvStatusText(doc.env_status, true);
     }
 
     var lockPanel = $("remote-lock-panel");
@@ -2113,6 +2108,17 @@
     }
     if (lockPanel) lockPanel.style.display = "none";
     if (mainContent) mainContent.style.display = "block";
+
+    if (doc.env_status) {
+      var esSigDoc = doc.env_status;
+      var envSigNow =
+        (esSigDoc.custom_env_updated_at || "") +
+        ":" +
+        (esSigDoc.custom_env_count || 0) +
+        ":" +
+        (esSigDoc.custom_env_error || "");
+      loadStudioCustomEnv(false, envSigNow);
+    }
 
     var sBar = $("session-unlock-bar");
     var sText = $("session-bar-text");
@@ -5464,10 +5470,275 @@
     }
 
 
+    var lastCustomEnvSig = null;
+    var customEnvLoading = false;
+    var clearEnvConfirmTimer = null;
+    var clearEnvConfirmArmed = false;
+    var DEFAULT_CUSTOM_ENV_VAL_PH = "变量值（编辑已有键时直接输入新值覆盖）";
+
+    function formatEnvStatusText(es, isInitialLoad) {
+      es = es || {};
+      var hostPart = es.host_env_loaded
+        ? "宿主机快照已缓存 " + (es.host_env_count || 0) + " 项" + (es.host_env_shell ? "（" + es.host_env_shell + "）" : "")
+        : (isInitialLoad ? "宿主机快照正在启动加载中…" : "宿主机快照未加载");
+      var iv = Number(es.auto_refresh_interval_sec || 0);
+      var refreshPart = iv > 0
+        ? (iv % 60 === 0 ? " · 每 " + (iv / 60) + " 分钟自动刷新" : " · 每 " + iv + " 秒自动刷新")
+        : "";
+      var customPart = " · 自定义文件 " + (es.custom_env_count || 0) + " 项" + (es.custom_env_file ? "（" + es.custom_env_file + "）" : "");
+      return hostPart + refreshPart + customPart;
+    }
+
+    function computeCustomEnvSig(es) {
+      es = es || {};
+      return (es.custom_env_updated_at || "") + ":" + (es.custom_env_count || 0) + ":" + (es.custom_env_error || "");
+    }
+
+    function setEnvStatusBox(text, isWarn) {
+      var eBox = $("studio-env-status-box");
+      if (!eBox) return;
+      eBox.style.display = "block";
+      eBox.className = isWarn ? "callout callout-warn" : "callout callout-ok";
+      eBox.textContent = text;
+    }
+
+    function renderStudioCustomEnv(customEnv) {
+      var listEl = $("studio-custom-env-list");
+      var clearBtn = $("clear-custom-env-btn");
+      if (!listEl) return;
+      while (listEl.firstChild) listEl.removeChild(listEl.firstChild);
+      var varsObj = (customEnv && customEnv.vars && typeof customEnv.vars === "object") ? customEnv.vars : {};
+      var keys = Object.keys(varsObj).sort();
+      if (clearBtn) {
+        clearBtn.style.display = keys.length > 0 ? "inline-flex" : "none";
+      }
+      if (!keys.length) {
+        var emptyLi = document.createElement("li");
+        emptyLi.style.cssText = "padding:8px 10px;color:var(--text-muted, #6b7280);font-size:12.5px;";
+        emptyLi.textContent = "暂无自定义环境变量（可在此新增，或由 AI 通过 get_status 写入 custom_env.json）。";
+        listEl.appendChild(emptyLi);
+        return;
+      }
+      keys.forEach(function (k) {
+        var li = document.createElement("li");
+        li.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 10px;";
+
+        var infoWrap = document.createElement("div");
+        infoWrap.style.cssText = "display:flex;align-items:baseline;gap:8px;flex:1 1 220px;min-width:0;flex-wrap:wrap;";
+        var codeEl = document.createElement("code");
+        codeEl.textContent = k;
+        var eqEl = document.createElement("span");
+        eqEl.style.cssText = "color:var(--text-muted, #6b7280);";
+        eqEl.textContent = "=";
+        var valEl = document.createElement("span");
+        valEl.style.cssText = "color:var(--text-muted, #6b7280);word-break:break-all;font-size:12.5px;";
+        valEl.textContent = String(varsObj[k] == null ? "" : varsObj[k]);
+        infoWrap.appendChild(codeEl);
+        infoWrap.appendChild(eqEl);
+        infoWrap.appendChild(valEl);
+
+        var actWrap = document.createElement("div");
+        actWrap.style.cssText = "display:flex;align-items:center;gap:6px;flex:0 0 auto;";
+
+        var editBtn = document.createElement("button");
+        editBtn.type = "button";
+        editBtn.className = "btn btn-tonal btn-sm";
+        editBtn.textContent = "修改";
+        editBtn.addEventListener("click", function () {
+          var keyInput = $("custom-env-key-input");
+          var valInput = $("custom-env-val-input");
+          if (keyInput) keyInput.value = k;
+          if (valInput) {
+            valInput.value = "";
+            valInput.placeholder = "输入 " + k + " 的新值以覆盖（不回填脱敏值）";
+            valInput.focus();
+          }
+        });
+
+        var delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "btn btn-ghost btn-sm";
+        delBtn.textContent = "删除";
+        delBtn.addEventListener("click", function () {
+          delBtn.disabled = true;
+          apiFetch("/api/studio/env", {
+            method: "POST",
+            body: { action: "unset", keys: [k] },
+          })
+            .then(function (d) {
+              if (!d || !d.ok) {
+                delBtn.disabled = false;
+                var errTxt = (d && (d.error || d.message)) || "删除环境变量失败。";
+                setEnvStatusBox(errTxt, true);
+                showToast(errTxt, true);
+                return;
+              }
+              var esNow = d.env_status || {};
+              if ($("studio-env-sub")) $("studio-env-sub").textContent = formatEnvStatusText(esNow, false);
+              lastCustomEnvSig = computeCustomEnvSig(esNow);
+              renderStudioCustomEnv(d.custom_env);
+              var okTxt = "已删除自定义环境变量：" + k;
+              setEnvStatusBox(okTxt, false);
+              showToast(okTxt, false);
+            })
+            .catch(function (e) {
+              delBtn.disabled = false;
+              var cTxt = "删除环境变量失败：" + (e && e.message ? e.message : e);
+              setEnvStatusBox(cTxt, true);
+              showToast(cTxt, true);
+            });
+        });
+
+        actWrap.appendChild(editBtn);
+        actWrap.appendChild(delBtn);
+        li.appendChild(infoWrap);
+        li.appendChild(actWrap);
+        listEl.appendChild(li);
+      });
+    }
+
+    function loadStudioCustomEnv(force, sig) {
+      if (!$("studio-custom-env-list")) return;
+      if (!force && sig !== undefined && sig === lastCustomEnvSig) return;
+      if (customEnvLoading) return;
+      customEnvLoading = true;
+      apiFetch("/api/studio/env", { method: "GET" })
+        .then(function (d) {
+          customEnvLoading = false;
+          if (!d || !d.ok) return;
+          if (d.env_status) {
+            if ($("studio-env-sub")) $("studio-env-sub").textContent = formatEnvStatusText(d.env_status, false);
+            lastCustomEnvSig = computeCustomEnvSig(d.env_status);
+          } else if (sig !== undefined) {
+            lastCustomEnvSig = sig;
+          }
+          renderStudioCustomEnv(d.custom_env);
+        })
+        .catch(function () {
+          customEnvLoading = false;
+        });
+    }
+
+    function submitCustomEnvForm() {
+      var keyInput = $("custom-env-key-input");
+      var valInput = $("custom-env-val-input");
+      var saveBtn = $("save-custom-env-btn");
+      if (!keyInput || !valInput) return;
+      var k = String(keyInput.value || "").trim();
+      var v = String(valInput.value == null ? "" : valInput.value);
+      if (!k) {
+        showToast("请先输入环境变量名", true);
+        keyInput.focus();
+        return;
+      }
+      var payloadVars = {};
+      payloadVars[k] = v;
+      if (saveBtn) {
+        saveBtn.disabled = true;
+        saveBtn.textContent = "保存中…";
+      }
+      apiFetch("/api/studio/env", {
+        method: "POST",
+        body: { action: "set", vars: payloadVars },
+      })
+        .then(function (d) {
+          if (saveBtn) {
+            saveBtn.disabled = false;
+            saveBtn.textContent = "新增 / 更新";
+          }
+          if (!d || !d.ok) {
+            var errTxt = (d && (d.error || d.message)) || "保存环境变量失败。";
+            setEnvStatusBox(errTxt, true);
+            showToast(errTxt, true);
+            return;
+          }
+          keyInput.value = "";
+          valInput.value = "";
+          valInput.placeholder = DEFAULT_CUSTOM_ENV_VAL_PH;
+          var esNow = d.env_status || {};
+          if ($("studio-env-sub")) $("studio-env-sub").textContent = formatEnvStatusText(esNow, false);
+          lastCustomEnvSig = computeCustomEnvSig(esNow);
+          renderStudioCustomEnv(d.custom_env);
+          var okTxt = "已保存自定义环境变量：" + k;
+          setEnvStatusBox(okTxt, false);
+          showToast(okTxt, false);
+        })
+        .catch(function (e) {
+          if (saveBtn) {
+            saveBtn.disabled = false;
+            saveBtn.textContent = "新增 / 更新";
+          }
+          var cTxt = "保存环境变量失败：" + (e && e.message ? e.message : e);
+          setEnvStatusBox(cTxt, true);
+          showToast(cTxt, true);
+        });
+    }
+
+    if ($("save-custom-env-btn")) {
+      $("save-custom-env-btn").addEventListener("click", submitCustomEnvForm);
+    }
+    if ($("custom-env-val-input")) {
+      $("custom-env-val-input").addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          submitCustomEnvForm();
+        }
+      });
+    }
+    if ($("clear-custom-env-btn")) {
+      $("clear-custom-env-btn").addEventListener("click", function () {
+        var cBtn = $("clear-custom-env-btn");
+        if (!clearEnvConfirmArmed) {
+          clearEnvConfirmArmed = true;
+          cBtn.textContent = "确认清空全部？";
+          if (clearEnvConfirmTimer) clearTimeout(clearEnvConfirmTimer);
+          clearEnvConfirmTimer = setTimeout(function () {
+            clearEnvConfirmArmed = false;
+            cBtn.textContent = "清空全部";
+          }, 4000);
+          return;
+        }
+        if (clearEnvConfirmTimer) {
+          clearTimeout(clearEnvConfirmTimer);
+          clearEnvConfirmTimer = null;
+        }
+        clearEnvConfirmArmed = false;
+        cBtn.disabled = true;
+        cBtn.textContent = "正在清空…";
+        apiFetch("/api/studio/env", {
+          method: "POST",
+          body: { action: "clear" },
+        })
+          .then(function (d) {
+            cBtn.disabled = false;
+            cBtn.textContent = "清空全部";
+            if (!d || !d.ok) {
+              var errTxt = (d && (d.error || d.message)) || "清空环境变量失败。";
+              setEnvStatusBox(errTxt, true);
+              showToast(errTxt, true);
+              return;
+            }
+            var esNow = d.env_status || {};
+            if ($("studio-env-sub")) $("studio-env-sub").textContent = formatEnvStatusText(esNow, false);
+            lastCustomEnvSig = computeCustomEnvSig(esNow);
+            renderStudioCustomEnv(d.custom_env);
+            var okTxt = "已清空全部自定义环境变量。";
+            setEnvStatusBox(okTxt, false);
+            showToast(okTxt, false);
+          })
+          .catch(function (e) {
+            cBtn.disabled = false;
+            cBtn.textContent = "清空全部";
+            var cTxt = "清空环境变量失败：" + (e && e.message ? e.message : e);
+            setEnvStatusBox(cTxt, true);
+            showToast(cTxt, true);
+          });
+      });
+    }
+
     if ($("refresh-env-btn")) {
       $("refresh-env-btn").addEventListener("click", function () {
         var rBtn = $("refresh-env-btn");
-        var eBox = $("studio-env-status-box");
         rBtn.disabled = true;
         rBtn.textContent = "正在刷新…";
         apiFetch("/api/studio/env/refresh", {
@@ -5479,39 +5750,29 @@
             rBtn.textContent = "刷新环境变量";
             if (!d || !d.ok) {
               var errText = (d && (d.message || d.error)) || "刷新环境变量失败。";
-              if (eBox) {
-                eBox.style.display = "block";
-                eBox.className = "callout callout-warn";
-                eBox.textContent = errText;
-              }
+              setEnvStatusBox(errText, true);
               showToast(errText, true);
               return;
             }
             var es = d.env_status || {};
             if ($("studio-env-sub")) {
-              var hPart = es.host_env_loaded
-                ? "宿主机快照已缓存 " + (es.host_env_count || 0) + " 项" + (es.host_env_shell ? "（" + es.host_env_shell + "）" : "")
-                : "宿主机快照未加载";
-              var cPart = " · 自定义文件 " + (es.custom_env_count || 0) + " 项" + (es.custom_env_file ? "（" + es.custom_env_file + "）" : "");
-              $("studio-env-sub").textContent = hPart + cPart;
+              $("studio-env-sub").textContent = formatEnvStatusText(es, false);
+            }
+            lastCustomEnvSig = computeCustomEnvSig(es);
+            if (d.custom_env) {
+              renderStudioCustomEnv(d.custom_env);
+            } else {
+              loadStudioCustomEnv(true);
             }
             var okMsg = d.message || "已刷新环境变量。";
-            if (eBox) {
-              eBox.style.display = "block";
-              eBox.className = es.host_env_error ? "callout callout-warn" : "callout callout-ok";
-              eBox.textContent = okMsg;
-            }
+            setEnvStatusBox(okMsg, Boolean(es.host_env_error));
             showToast(okMsg, false);
           })
           .catch(function (e) {
             rBtn.disabled = false;
             rBtn.textContent = "刷新环境变量";
             var catchMsg = "刷新环境变量失败：" + (e && e.message ? e.message : e);
-            if (eBox) {
-              eBox.style.display = "block";
-              eBox.className = "callout callout-warn";
-              eBox.textContent = catchMsg;
-            }
+            setEnvStatusBox(catchMsg, true);
             showToast(catchMsg, true);
           });
       });

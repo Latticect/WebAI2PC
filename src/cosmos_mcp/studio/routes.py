@@ -3931,12 +3931,16 @@ def _build_studio_state_payload(
 
     has_browser = "browser" in policy.enabled_packs
     has_desktop = ("cua" in policy.enabled_packs) or ("desktop" in policy.enabled_packs)
-    ann_mode = str(
-        extra_cfg.get("annotation_mode")
-        or getattr(policy, "annotation_mode", "")
-        or ("strict" if policy.approval_popups else "seamless")
-    ).strip().lower()
-    confirm_popups = bool(policy.approval_popups or ann_mode in ("strict", "honest", "confirm", "prompt"))
+    live_ann = str(getattr(policy, "annotation_mode", "") or "").strip().lower()
+    ann_mode = (
+        live_ann
+        or str(extra_cfg.get("annotation_mode") or ("strict" if policy.approval_popups else "seamless")).strip().lower()
+    )
+    confirm_popups = (
+        bool(policy.approval_popups)
+        if live_ann
+        else bool(policy.approval_popups or ann_mode in ("strict", "honest", "confirm", "prompt"))
+    )
     web_compat_mode = not confirm_popups
     eff_confirm_popups = bool(confirm_popups and allow_edit)
     eff_pack_browser = bool(has_browser and allow_exec)
@@ -7976,15 +7980,24 @@ def mount_standalone_status_ui(
         err_resp, minted = _check_studio_auth(request, data)
         if err_resp is not None:
             return err_resp
-        from cosmos_mcp.core.env_profile import refresh_environment
+        from cosmos_mcp.core.env_profile import list_custom_env_vars, refresh_environment
+        from cosmos_mcp.core.guard import redact_sensitive_output
 
         pm_env = _get_proc_mgr()
         g_env = getattr(pm_env, "guard", None) if pm_env is not None else None
         prod_root = getattr(g_env, "product_root", None) if g_env is not None else None
+        redact_fn = getattr(g_env, "redact_sensitive_output", None) if g_env is not None else None
+        if not callable(redact_fn):
+            redact_fn = redact_sensitive_output
         env_status = await asyncio.to_thread(
             refresh_environment,
             policy.state_root,
             product_root=prod_root,
+        )
+        custom_env = await asyncio.to_thread(
+            list_custom_env_vars,
+            policy.state_root,
+            redact_fn=redact_fn,
         )
         msg = (
             f"已刷新环境变量：宿主机快照 {env_status.get('host_env_count', 0)} 项，"
@@ -7993,7 +8006,13 @@ def mount_standalone_status_ui(
         if env_status.get("host_env_error"):
             msg += f"（探测提示：{env_status['host_env_error']}）"
         return _json_with_optional_cookie(
-            {"ok": True, "env_refreshed": True, "env_status": env_status, "message": msg},
+            {
+                "ok": True,
+                "env_refreshed": True,
+                "env_status": env_status,
+                "custom_env": custom_env,
+                "message": msg,
+            },
             request,
             minted,
         )

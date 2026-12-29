@@ -30,8 +30,10 @@ from cosmos_mcp.protocol.tools import build_core_tools  # noqa: E402
 
 @pytest.fixture(autouse=True)
 def _reset_env_cache_fixture() -> Any:
+    env_profile.stop_host_env_auto_refresh()
     env_profile.reset_host_env_cache()
     yield
+    env_profile.stop_host_env_auto_refresh()
     env_profile.reset_host_env_cache()
 
 
@@ -463,6 +465,7 @@ def test_studio_env_api_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         assert r_ref.json()["ok"] is True
         assert r_ref.json()["env_refreshed"] is True
         assert r_ref.json()["env_status"]["custom_env_count"] == 1
+        assert r_ref.json()["custom_env"]["vars"]["STUDIO_ENV_KEY"] == "sv1"
 
         # Empty vars object on set returns 400
         r_empty = client.post(
@@ -631,3 +634,120 @@ def test_bash_profile_sources_bashrc_once(tmp_path: Path, monkeypatch: pytest.Mo
     fake_home2.mkdir()
     (fake_home2 / ".bash_profile").write_text('# . "$HOME/.bashrc"\nexport X=1\n', encoding="utf-8")
     assert env_profile._bash_profile_sources_bashrc(fake_home2) is False
+
+
+def test_resolve_host_env_refresh_interval_sec(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("COSMOS_HOST_ENV_REFRESH_INTERVAL", raising=False)
+    assert env_profile.resolve_host_env_refresh_interval_sec() == 300.0
+    assert env_profile.resolve_host_env_refresh_interval_sec(0) == 0.0
+    assert env_profile.resolve_host_env_refresh_interval_sec(-5) == 0.0
+    assert env_profile.resolve_host_env_refresh_interval_sec(0.05) == 0.05
+
+    monkeypatch.setenv("COSMOS_HOST_ENV_REFRESH_INTERVAL", "120")
+    assert env_profile.resolve_host_env_refresh_interval_sec() == 120.0
+    monkeypatch.setenv("COSMOS_HOST_ENV_REFRESH_INTERVAL", "2")
+    assert env_profile.resolve_host_env_refresh_interval_sec() == env_profile.MIN_HOST_ENV_REFRESH_INTERVAL_SEC
+    monkeypatch.setenv("COSMOS_HOST_ENV_REFRESH_INTERVAL", "999999")
+    assert env_profile.resolve_host_env_refresh_interval_sec() == env_profile.MAX_HOST_ENV_REFRESH_INTERVAL_SEC
+    for off_val in ("0", "off", "false", "no", "disabled", "none"):
+        monkeypatch.setenv("COSMOS_HOST_ENV_REFRESH_INTERVAL", off_val)
+        assert env_profile.resolve_host_env_refresh_interval_sec() == 0.0
+    monkeypatch.setenv("COSMOS_HOST_ENV_REFRESH_INTERVAL", "not-a-number")
+    assert env_profile.resolve_host_env_refresh_interval_sec() == 300.0
+
+
+def test_host_env_auto_refresher_startup_periodic_and_failure_preserve(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+    import time
+
+    monkeypatch.delenv("COSMOS_DISABLE_HOST_ENV_PROBE", raising=False)
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+
+    calls = 0
+    fail_next = False
+    first_done = threading.Event()
+    second_done = threading.Event()
+    lock = threading.Lock()
+
+    def _fake_probe(*, state_root=None, product_root=None):
+        nonlocal calls
+        with lock:
+            calls += 1
+            n = calls
+            should_fail = fail_next
+        if n == 1:
+            first_done.set()
+        elif n >= 2:
+            second_done.set()
+        if should_fail:
+            return {}, {
+                "loaded": False,
+                "platform": sys.platform,
+                "source": "fake_fail",
+                "shell": "fake",
+                "count": 0,
+                "loaded_at": "2026-01-01T00:00:00Z",
+                "duration_ms": 1,
+                "error": "simulated timeout",
+            }
+        return {"AUTO_KEY": f"v{n}"}, {
+            "loaded": True,
+            "platform": sys.platform,
+            "source": "fake",
+            "shell": "fake",
+            "count": 1,
+            "loaded_at": "2026-01-01T00:00:00Z",
+            "duration_ms": 1,
+            "error": "",
+        }
+
+    if sys.platform == "win32":
+        monkeypatch.setattr(env_profile, "_probe_windows_user_env", _fake_probe)
+    else:
+        monkeypatch.setattr(env_profile, "_probe_posix_login_env", _fake_probe)
+
+    ref = env_profile.start_host_env_auto_refresh(state_dir, interval_sec=0.05, probe_on_start=True)
+    assert ref.is_running is True
+    assert first_done.wait(timeout=2.0), "Expected immediate startup probe"
+    assert second_done.wait(timeout=2.0), "Expected periodic refresh probe"
+    env_profile.stop_host_env_auto_refresh(timeout=2.0)
+    assert ref.is_running is False
+
+    snap, meta = env_profile.get_host_env_snapshot()
+    assert meta["loaded"] is True
+    assert snap["AUTO_KEY"].startswith("v")
+    last_val = snap["AUTO_KEY"]
+
+    # Failed force_refresh must preserve last valid snapshot while exposing error
+    fail_next = True
+    snap_after, meta_after = env_profile.get_host_env_snapshot(force_refresh=True)
+    assert meta_after["loaded"] is True
+    assert snap_after["AUTO_KEY"] == last_val
+    assert "simulated timeout" in meta_after["error"]
+
+    # Disabled probe env var skips probing entirely
+    prev_calls = calls
+    monkeypatch.setenv("COSMOS_DISABLE_HOST_ENV_PROBE", "1")
+    env_profile.start_host_env_auto_refresh(state_dir, interval_sec=0.03, probe_on_start=True)
+    time.sleep(0.1)
+    env_profile.stop_host_env_auto_refresh(timeout=2.0)
+    assert calls == prev_calls
+
+
+def test_studio_custom_env_ui_contract() -> None:
+    html_txt = (REPO_ROOT / "src" / "cosmos_mcp" / "studio" / "static" / "index.html").read_text(encoding="utf-8")
+    js_txt = (REPO_ROOT / "src" / "cosmos_mcp" / "studio" / "static" / "studio.js").read_text(encoding="utf-8")
+    for el_id in (
+        "custom-env-key-input",
+        "custom-env-val-input",
+        "save-custom-env-btn",
+        "studio-custom-env-list",
+        "clear-custom-env-btn",
+    ):
+        assert f'id="{el_id}"' in html_txt, f"Missing #{el_id} in index.html"
+        assert el_id in js_txt, f"Missing #{el_id} wiring in studio.js"
+    for tok in ("/api/studio/env", 'action: "set"', 'action: "unset"', 'action: "clear"'):
+        assert tok in js_txt, f"Missing {tok} in studio.js"

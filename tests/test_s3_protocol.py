@@ -811,3 +811,107 @@ def test_optional_tool_params_skill_renderer_and_jsonrpc_lite(tmp_path: Path) ->
 
     policy.apply_direct(annotation_mode="strict")
 
+
+def test_annotation_mode_env_and_explicit_arg_override_legacy_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cosmos_mcp.core.config import resolve_service_cfg_path
+    from cosmos_mcp.core.fs_tx import atomic_write_json
+    from cosmos_mcp.launcher.app import create_standalone_app
+
+    st_dir = tmp_path / "state_legacy_ann"
+    ws_dir = tmp_path / "ws_legacy_ann"
+    ws_dir.mkdir(parents=True)
+    cfg_file = resolve_service_cfg_path(st_dir, "pc")
+    cfg_file.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_json(
+        cfg_file,
+        {
+            "port": 18971,
+            "permission_tier": "L3",
+            "workspace": str(ws_dir),
+            "workspace_roots": [str(ws_dir)],
+            "annotation_mode": "seamless",
+            "approval_popups": False,
+        },
+    )
+
+    # 1) COSMOS_ANNOTATION_MODE=strict must not be overwritten by legacy `pc.json` on boot or refresh
+    monkeypatch.setenv("COSMOS_ANNOTATION_MODE", "strict")
+    monkeypatch.delenv("COSMOS_MCP_ANNOTATION_MODE", raising=False)
+    monkeypatch.delenv("LOCALPC_ANNOTATION_MODE", raising=False)
+    monkeypatch.delenv("LOCALPC_APPROVAL_POPUPS", raising=False)
+
+    app_env = create_standalone_app(
+        state_dir=str(st_dir),
+        port=18971,
+        workspace=str(ws_dir),
+        prefix="pc",
+    )
+    pol_env = app_env.state.policy
+    disp_env = app_env.state.dispatcher
+    assert pol_env.annotation_mode == "strict"
+    assert pol_env.approval_popups is True
+
+    atomic_write_json(
+        cfg_file,
+        {
+            **json.loads(cfg_file.read_text(encoding="utf-8")),
+            "annotation_mode": "compat",
+            "approval_popups": False,
+        },
+    )
+    pol_env.refresh(force=True)
+    assert pol_env.annotation_mode == "strict"
+    assert pol_env.approval_popups is True
+
+    by_name = {t["name"]: t for t in disp_env.list_tool_dicts()}
+    for w_tool in ("pc_write_file", "pc_edit_file", "pc_run_command"):
+        assert by_name[w_tool]["annotations"]["readOnlyHint"] is False
+    for r_tool in ("pc_read_file", "pc_get_status"):
+        assert by_name[r_tool]["annotations"]["readOnlyHint"] is True
+
+    # 2) Without env var: explicit `approval_popups=True` overrides legacy `"seamless"`
+    monkeypatch.delenv("COSMOS_ANNOTATION_MODE", raising=False)
+    atomic_write_json(
+        cfg_file,
+        {
+            **json.loads(cfg_file.read_text(encoding="utf-8")),
+            "annotation_mode": "seamless",
+            "approval_popups": False,
+        },
+    )
+    app_exp = create_standalone_app(
+        state_dir=str(st_dir),
+        port=18971,
+        workspace=str(ws_dir),
+        prefix="pc",
+        approval_popups=True,
+    )
+    assert app_exp.state.policy.annotation_mode == "strict"
+    assert app_exp.state.policy.approval_popups is True
+
+    # 3) Without env var and without explicit arg: legacy persisted `"seamless"` is respected
+    st_dir_legacy = tmp_path / "state_legacy_only"
+    legacy_cfg = resolve_service_cfg_path(st_dir_legacy, "pc")
+    legacy_cfg.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_json(
+        legacy_cfg,
+        {
+            "port": 18971,
+            "permission_tier": "L3",
+            "workspace": str(ws_dir),
+            "workspace_roots": [str(ws_dir)],
+            "annotation_mode": "seamless",
+            "approval_popups": False,
+        },
+    )
+    app_legacy = create_standalone_app(
+        state_dir=str(st_dir_legacy),
+        port=18971,
+        workspace=str(ws_dir),
+        prefix="pc",
+    )
+    assert app_legacy.state.policy.annotation_mode == "seamless"
+    assert app_legacy.state.policy.approval_popups is False
+

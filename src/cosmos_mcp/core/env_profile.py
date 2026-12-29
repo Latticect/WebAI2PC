@@ -38,6 +38,9 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 CUSTOM_ENV_FILENAME = "custom_env.json"
 DEFAULT_HOST_ENV_PROBE_TIMEOUT_SEC = 5.0
+DEFAULT_HOST_ENV_REFRESH_INTERVAL_SEC = 300.0
+MIN_HOST_ENV_REFRESH_INTERVAL_SEC = 10.0
+MAX_HOST_ENV_REFRESH_INTERVAL_SEC = 86400.0
 MAX_CUSTOM_ENV_VARS = 256
 MAX_CUSTOM_ENV_VALUE_CHARS = 32768
 
@@ -130,6 +133,9 @@ _CUSTOM_ENV_LOCK = threading.RLock()
 # resolved_path -> (mtime_ns, size, parsed_vars, updated_at, load_error)
 _CUSTOM_ENV_CACHE: Dict[str, Tuple[int, int, Dict[str, str], str, str]] = {}
 
+_AUTO_REFRESHER_LOCK = threading.Lock()
+_ACTIVE_AUTO_REFRESHER: Optional["HostEnvAutoRefresher"] = None
+
 
 def _is_win() -> bool:
     return sys.platform == "win32"
@@ -152,6 +158,25 @@ def _probe_timeout_sec() -> float:
         except ValueError:
             pass
     return DEFAULT_HOST_ENV_PROBE_TIMEOUT_SEC
+
+
+def resolve_host_env_refresh_interval_sec(interval_sec: Optional[float] = None) -> float:
+    """Resolve periodic host-env refresh interval in seconds (`0.0` disables periodic refresh)."""
+    if interval_sec is not None:
+        val = float(interval_sec)
+        return 0.0 if val <= 0 else val
+    raw = str(os.environ.get("COSMOS_HOST_ENV_REFRESH_INTERVAL") or "").strip()
+    if not raw:
+        return DEFAULT_HOST_ENV_REFRESH_INTERVAL_SEC
+    if raw.lower() in ("0", "off", "false", "no", "disabled", "none"):
+        return 0.0
+    try:
+        parsed = float(raw)
+    except ValueError:
+        return DEFAULT_HOST_ENV_REFRESH_INTERVAL_SEC
+    if parsed <= 0:
+        return 0.0
+    return max(MIN_HOST_ENV_REFRESH_INTERVAL_SEC, min(MAX_HOST_ENV_REFRESH_INTERVAL_SEC, parsed))
 
 
 def _ci_find_key(env: Mapping[str, str], key: str) -> Optional[str]:
@@ -723,9 +748,112 @@ def get_host_env_snapshot(
             )
 
         with _HOST_ENV_LOCK:
+            if (
+                not probed_meta.get("loaded")
+                and _HOST_ENV_CACHE is not None
+                and bool(_HOST_ENV_META.get("loaded"))
+            ):
+                _HOST_ENV_META["error"] = str(probed_meta.get("error") or "")
+                return dict(_HOST_ENV_CACHE), dict(_HOST_ENV_META)
             _HOST_ENV_CACHE = dict(probed_env)
             _HOST_ENV_META = dict(probed_meta)
             return dict(_HOST_ENV_CACHE), dict(_HOST_ENV_META)
+
+
+class HostEnvAutoRefresher:
+    """Daemon thread that probes host env on startup and refreshes it periodically."""
+
+    def __init__(
+        self,
+        state_root: Optional[Union[str, Path]] = None,
+        *,
+        product_root: Optional[Path] = None,
+        interval_sec: Optional[float] = None,
+        probe_on_start: bool = True,
+    ) -> None:
+        self.state_root: Optional[Path] = Path(state_root) if state_root is not None else None
+        self.product_root = product_root
+        self.interval_sec: float = resolve_host_env_refresh_interval_sec(interval_sec)
+        self.probe_on_start: bool = bool(probe_on_start)
+        self._stop_event = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._lock = threading.Lock()
+
+    @property
+    def is_running(self) -> bool:
+        with self._lock:
+            return self._thread is not None and self._thread.is_alive()
+
+    def _run_once(self) -> None:
+        if _is_truthy(os.environ.get("COSMOS_DISABLE_HOST_ENV_PROBE")):
+            return
+        with contextlib.suppress(Exception):
+            if self.state_root is not None:
+                refresh_environment(self.state_root, product_root=self.product_root)
+            else:
+                get_host_env_snapshot(force_refresh=True, product_root=self.product_root)
+
+    def _loop(self) -> None:
+        if self.probe_on_start and not self._stop_event.is_set():
+            self._run_once()
+        while self.interval_sec > 0 and not self._stop_event.wait(self.interval_sec):
+            self._run_once()
+
+    def start(self) -> "HostEnvAutoRefresher":
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return self
+            self._stop_event.clear()
+            th = threading.Thread(
+                target=self._loop,
+                name="cosmos-host-env-refresh",
+                daemon=True,
+            )
+            self._thread = th
+            th.start()
+        return self
+
+    def stop(self, timeout: float = 1.0) -> None:
+        self._stop_event.set()
+        with self._lock:
+            th = self._thread
+        if th is not None and th.is_alive() and th is not threading.current_thread():
+            th.join(timeout=timeout)
+
+
+def start_host_env_auto_refresh(
+    state_root: Optional[Union[str, Path]] = None,
+    *,
+    product_root: Optional[Path] = None,
+    interval_sec: Optional[float] = None,
+    probe_on_start: bool = True,
+) -> HostEnvAutoRefresher:
+    """Start (or replace) the singleton background host environment auto-refresher."""
+    global _ACTIVE_AUTO_REFRESHER
+    with _AUTO_REFRESHER_LOCK:
+        prev = _ACTIVE_AUTO_REFRESHER
+        _ACTIVE_AUTO_REFRESHER = None
+    if prev is not None:
+        prev.stop(timeout=1.0)
+    refresher = HostEnvAutoRefresher(
+        state_root,
+        product_root=product_root,
+        interval_sec=interval_sec,
+        probe_on_start=probe_on_start,
+    ).start()
+    with _AUTO_REFRESHER_LOCK:
+        _ACTIVE_AUTO_REFRESHER = refresher
+    return refresher
+
+
+def stop_host_env_auto_refresh(timeout: float = 1.0) -> None:
+    """Stop and clear the singleton background host environment auto-refresher."""
+    global _ACTIVE_AUTO_REFRESHER
+    with _AUTO_REFRESHER_LOCK:
+        prev = _ACTIVE_AUTO_REFRESHER
+        _ACTIVE_AUTO_REFRESHER = None
+    if prev is not None:
+        prev.stop(timeout=timeout)
 
 
 def reset_host_env_cache() -> None:
@@ -1009,6 +1137,13 @@ def get_env_status_summary(state_root: Union[str, Path]) -> Dict[str, Any]:
     """Return a strictly non-blocking summary of cached host env + `custom_env.json`."""
     with _HOST_ENV_LOCK:
         h_meta = dict(_HOST_ENV_META)
+    with _AUTO_REFRESHER_LOCK:
+        active_ref = _ACTIVE_AUTO_REFRESHER
+    eff_interval = (
+        float(active_ref.interval_sec)
+        if active_ref is not None and active_ref.is_running
+        else resolve_host_env_refresh_interval_sec()
+    )
     _custom_vars, c_meta = load_custom_env(state_root)
     return {
         "host_env_loaded": bool(h_meta.get("loaded")),
@@ -1018,6 +1153,7 @@ def get_env_status_summary(state_root: Union[str, Path]) -> Dict[str, Any]:
         "host_env_loaded_at": str(h_meta.get("loaded_at") or ""),
         "host_env_duration_ms": int(h_meta.get("duration_ms") or 0),
         "host_env_error": str(h_meta.get("error") or ""),
+        "auto_refresh_interval_sec": eff_interval,
         **c_meta,
     }
 

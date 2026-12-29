@@ -4,12 +4,15 @@
 
 ## [1.3.4] - 2026-12-28
 
-修复命令安全护栏引号拼接折叠的 ReDoS 风险，并补齐 Docker 绑定挂载/跨挂载点原子落盘与快照恢复的 `EXDEV` 回退机制。
+修复命令安全护栏引号拼接折叠的 ReDoS 风险、Docker 绑定挂载/跨挂载点原子落盘的 `EXDEV` 回退机制、工具注解环境变量被旧配置覆写的问题，并补齐宿主机环境变量启动自动加载/定时刷新与 Studio 自定义环境变量管理界面。
 
 ### 变更与修复（Changed & Fixed）
 - **命令护栏线性时间引号折叠（`src/cosmos_mcp/core/guard.py`）**：将 `fold_shell_quote_concatenation` 替换为基于词元扫描的线性时间折叠逻辑，消除长未闭合/非分隔符词元在存在引号时的回溯风险。
 - **跨挂载点原子写盘与恢复回退（`src/cosmos_mcp/core/fs_io.py`、`src/cosmos_mcp/core/fs_tx.py`）**：新增 Linux `mount_id` 挂载点识别并在 `os.replace` 遇到 `errno.EXDEV` 时回退至目标父目录暂存与清理，兼容 Docker 卷/绑定挂载场景。
-- **回归测试补齐（`tests/test_batch1_net_and_daemon_resilience.py`、`tests/test_s3_protocol.py`、`tests/test_self_updater.py`）**：补充 ReDoS 耗时回归、Docker `EXDEV` 暂存清理回归及 `1.3.4` 版本断言。
+- **修复工具注解环境变量被旧配置覆写（`src/cosmos_mcp/launcher/app.py`、`src/cosmos_mcp/studio/routes.py`、`src/cosmos_mcp/studio/static/index.html`、`brand-packs.js`）**：启动水合与配置刷新在设置了 `COSMOS_ANNOTATION_MODE` 等环境变量或显式参数时不再被旧配置文件（`service.json` / `<prefix>.json`）中的 `seamless`/`compat` 覆写，Studio 状态优先读取实时策略并修正过时的「默认开启」文案。
+- **宿主机环境变量启动自动加载与定时刷新（`src/cosmos_mcp/core/env_profile.py`、`src/cosmos_mcp/launcher/app.py`、`.env.example`）**：服务启动即自动探测宿主机环境快照并默认每 300 秒后台刷新（支持 `COSMOS_HOST_ENV_REFRESH_INTERVAL` 配置，偶发刷新失败保留上次有效缓存），优雅关闭时自动停止刷新线程。
+- **Studio 后台自定义环境变量管理界面（`src/cosmos_mcp/studio/routes.py`、`index.html`、`studio.js`）**：在「命令执行环境变量」卡片新增 `custom_env.json` 脱敏列表、新增/修改、删除与二次确认清空全部，`POST /api/studio/env/refresh` 同步返回 `custom_env`。
+- **回归测试补齐（`tests/test_batch1_net_and_daemon_resilience.py`、`tests/test_env_profile.py`、`tests/test_s3_protocol.py`、`tests/test_self_updater.py`）**：补充 ReDoS 耗时回归、Docker `EXDEV` 暂存清理回归、注解防覆写、环境自动刷新与 Studio UI 契约回归及 `1.3.4` 版本断言。
 
 ## [1.3.3] - 2026-12-28
 

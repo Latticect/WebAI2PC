@@ -1079,6 +1079,18 @@
                   </div>
                 </div>
                 <div id="studio-env-status-box" class="callout callout-info" style="display:none;margin-top:8px;font-size:12.5px;"></div>
+                <div id="studio-custom-env-panel">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:10px;">
+                    <span class="field-label" style="margin:0;">自定义环境变量（<code>custom_env.json</code>，优先于宿主机快照；列表按脱敏规则显示）</span>
+                    <button type="button" class="btn btn-danger btn-sm" id="clear-custom-env-btn" style="display:none;">清空全部</button>
+                  </div>
+                  <div class="copy-row" style="flex-wrap:wrap;gap:6px;margin-top:6px;">
+                    <input type="text" id="custom-env-key-input" class="flex-input" style="flex:1 1 160px;" maxlength="128" placeholder="变量名（如 HTTP_PROXY、NODE_ENV）" autocomplete="off">
+                    <input type="text" id="custom-env-val-input" class="flex-input" style="flex:2 1 220px;" placeholder="变量值（编辑已有键时直接输入新值覆盖）" autocomplete="off">
+                    <button type="button" class="btn btn-primary btn-sm" id="save-custom-env-btn">新增 / 更新</button>
+                  </div>
+                  <ul class="ws-list" id="studio-custom-env-list" style="margin-top:8px;"></ul>
+                </div>
               </div>
 
               <div class="settings-group">
@@ -1339,17 +1351,17 @@
                 <div class="settings-rows-list">
                   <label class="setting-row" id="web-compat-mode-box">
                     <div class="setting-row-text">
-                      <div class="setting-row-title">网页端免逐步弹窗兼容模式（默认开启） <span class="tag tag-muted ro-auto-hint" id="web-compat-ro-hint" style="display:none;">只读模式自动开启</span></div>
+                      <div class="setting-row-title">网页端免逐步弹窗兼容模式（默认关闭） <span class="tag tag-muted ro-auto-hint" id="web-compat-ro-hint" style="display:none;">只读模式自动开启</span></div>
                       <div class="setting-row-sub">开启时支持网页端授权后顺畅连续读写与运行；关闭后切换为每次写文件或运行命令前请求逐步弹窗确认</div>
                     </div>
-                    <input type="checkbox" class="apple-switch" id="chk-web-compat-mode" checked>
+                    <input type="checkbox" class="apple-switch" id="chk-web-compat-mode">
                   </label>
                   <label class="setting-row" id="confirm-popups-box">
                     <div class="setting-row-text">
                       <div class="setting-row-title">写文件与运行命令前向宿主请求确认 <span class="tag tag-muted ro-auto-hint" id="confirm-popups-ro-hint" style="display:none;">只读模式自动关闭</span></div>
                       <div class="setting-row-sub">关闭时向宿主声明免弹窗兼容注解以支持 Always allow 连贯开发；开启后每次写入或运行命令都会弹确认</div>
                     </div>
-                    <input type="checkbox" class="apple-switch" id="chk-confirm-popups">
+                    <input type="checkbox" class="apple-switch" id="chk-confirm-popups" checked>
                   </label>
                   <label class="setting-row" id="pack-browser-box">
                     <div class="setting-row-text">

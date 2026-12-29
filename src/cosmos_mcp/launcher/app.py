@@ -705,12 +705,31 @@ class _WorkerDrainController:
             self.flag_path.unlink(missing_ok=True)
 
 
+def _has_explicit_annotation_env() -> bool:
+    return bool(
+        (
+            os.environ.get("COSMOS_MCP_ANNOTATION_MODE")
+            or os.environ.get("COSMOS_ANNOTATION_MODE")
+            or os.environ.get("LOCALPC_ANNOTATION_MODE")
+            or os.environ.get("LOCALPC_APPROVAL_POPUPS")
+            or ""
+        ).strip()
+    )
+
+
 class _WorkerDrainAsgiMiddleware:
     """Reject new HTTP requests with 503 once draining and trigger clean Uvicorn exit when `inflight == 0`."""
 
-    def __init__(self, app: Any, *, drain_ctrl: _WorkerDrainController) -> None:
+    def __init__(
+        self,
+        app: Any,
+        *,
+        drain_ctrl: _WorkerDrainController,
+        on_shutdown: Optional[Callable[[], None]] = None,
+    ) -> None:
         self.app = app
         self.drain_ctrl = drain_ctrl
+        self._on_shutdown = on_shutdown
 
     async def _watch_drain_flag_loop(self) -> None:
         while not self.drain_ctrl._shutdown_signaled:
@@ -729,6 +748,9 @@ class _WorkerDrainAsgiMiddleware:
                 watch_task.cancel()
                 with contextlib.suppress(BaseException):
                     await watch_task
+                if self._on_shutdown is not None:
+                    with contextlib.suppress(Exception):
+                        self._on_shutdown()
             return
 
         if scope_type != "http":
@@ -1574,13 +1596,14 @@ class _StandaloneRuntimePolicy(LiveRuntimePolicy):
                 doc = json.loads(self.cfg_path.read_text(encoding="utf-8-sig"))
                 if isinstance(doc, dict):
                     with self._lock:
-                        saved_ann = str(doc.get("annotation_mode") or "").strip().lower()
-                        if saved_ann == "honest":
-                            self._annotation_mode = "strict"
-                            self._studio_ann_label = "honest"
-                        elif saved_ann == "compat":
-                            self._annotation_mode = "seamless"
-                            self._studio_ann_label = "compat"
+                        if not _has_explicit_annotation_env():
+                            saved_ann = str(doc.get("annotation_mode") or "").strip().lower()
+                            if saved_ann == "honest":
+                                self._annotation_mode = "strict"
+                                self._studio_ann_label = "honest"
+                            elif saved_ann == "compat":
+                                self._annotation_mode = "seamless"
+                                self._studio_ann_label = "compat"
                         self._sync_guard_extended_fields()
             except Exception:
                 pass
@@ -1615,7 +1638,7 @@ def _hydrate_extra_policy_fields(
             setattr(policy, "python_path", py_path)
         except Exception:
             pass
-    if overwrite_annotation and saved_ann in ("honest", "compat", "strict", "seamless"):
+    if overwrite_annotation and not _has_explicit_annotation_env() and saved_ann in ("honest", "compat", "strict", "seamless"):
         try:
             setattr(policy, "annotation_mode", saved_ann)
         except Exception:
@@ -1779,7 +1802,12 @@ def create_standalone_app(
         ),
         on_keep_awake_change=lambda flag: sleep_inhibitor.enable() if flag else sleep_inhibitor.disable(),
     )
-    _hydrate_extra_policy_fields(policy, state_root, pre_cfg)
+    _hydrate_extra_policy_fields(
+        policy,
+        state_root,
+        pre_cfg,
+        overwrite_annotation=(approval_popups is None and not _has_explicit_annotation_env()),
+    )
 
     init_cfg_sig: Tuple[int, int] = (0, 0)
     if cfg_path.is_file():
@@ -1882,6 +1910,7 @@ def create_standalone_app(
         set_public_url=lambda u: live_url_box.__setitem__(0, u),
         local_api_token=str(creds["local_api_token"]),
     )
+    env_refresher: Optional[Any] = None
     if not os.environ.get("PYTEST_CURRENT_TEST"):
         def _prewarm_recovery_cache() -> None:
             with contextlib.suppress(Exception):
@@ -1892,6 +1921,12 @@ def create_standalone_app(
             name="cosmos-studio-recovery-prewarm",
             daemon=True,
         ).start()
+        from cosmos_mcp.core.env_profile import start_host_env_auto_refresh
+
+        env_refresher = start_host_env_auto_refresh(
+            state_root,
+            product_root=getattr(guard, "product_root", None),
+        )
     _mount_vps_hub_node_routes(
         app,
         dispatcher=dispatcher,
@@ -2012,8 +2047,13 @@ def create_standalone_app(
 
     policy.add_policy_listener(_sync_public_url_from_cfg)
     drain_ctrl = _WorkerDrainController(state_root, pid=os.getpid())
-    app.add_middleware(_WorkerDrainAsgiMiddleware, drain_ctrl=drain_ctrl)
+    app.add_middleware(
+        _WorkerDrainAsgiMiddleware,
+        drain_ctrl=drain_ctrl,
+        on_shutdown=(lambda: env_refresher.stop(timeout=1.0)) if env_refresher is not None else None,
+    )
     app.state.drain_controller = drain_ctrl
+    app.state.env_refresher = env_refresher
     app.state.watchdog = watchdog
     app.state.sleep_inhibitor = sleep_inhibitor
     app.state.close_srv_log = close_srv_log
@@ -2084,7 +2124,7 @@ def create_jsonrpc_lite_server(
     _mount_l1_capabilities(dispatcher, policy, guard, proc_mgr, mcp_port=port, mcp_public_url=f"http://{host}:{port}")
     srv_tp = getattr(policy, "tool_prefix", policy.eff_prefix)
     base_lite_name = str(os.environ.get("COSMOS_RESOURCE_NAME") or "").strip() or "WebAI2PC"
-    return JsonRpcLiteServer(
+    lite_srv = JsonRpcLiteServer(
         dispatcher,
         host=host,
         port=port,
@@ -2093,6 +2133,16 @@ def create_jsonrpc_lite_server(
         server_version=PRODUCT_VERSION,
         instructions_fn=lambda ro: build_server_instructions(dispatcher, policy, readonly_only=ro),
     )
+    lite_env_refresher: Optional[Any] = None
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        from cosmos_mcp.core.env_profile import start_host_env_auto_refresh
+
+        lite_env_refresher = start_host_env_auto_refresh(
+            state_root,
+            product_root=getattr(guard, "product_root", None),
+        )
+    setattr(lite_srv, "env_refresher", lite_env_refresher)
+    return lite_srv
 
 
 def _resolve_slot_auth_path(state_root: Path, slot_prefix: str) -> Path:
@@ -2187,11 +2237,20 @@ def run_stdio_mode(
             )
         ],
     )
+    env_refresher: Optional[Any] = None
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        from cosmos_mcp.core.env_profile import start_host_env_auto_refresh
+
+        env_refresher = start_host_env_auto_refresh(
+            state_root,
+            product_root=getattr(guard, "product_root", None),
+        )
     watchdog.start()
     close_stdio_log = _configure_server_file_logging(state_root, slot_prefix, surface="stdio", port=0)
     register_active_server_pid(
         state_root, "stdio", slot_prefix, port=0, workspace_roots=policy.workspace_roots,
         on_exit_cleanup=lambda: (
+            env_refresher.stop(timeout=1.0) if env_refresher is not None else None,
             watchdog.stop(),
             sleep_inhibitor.disable(),
             dispatcher.shutdown_packs(prefix_filter=policy.eff_prefix),
@@ -2209,6 +2268,8 @@ def run_stdio_mode(
     try:
         asyncio.run(_serve())
     finally:
+        if env_refresher is not None:
+            env_refresher.stop(timeout=1.0)
         dispatcher.shutdown_packs(prefix_filter=policy.eff_prefix)
         sleep_inhibitor.disable()
         watchdog.stop()

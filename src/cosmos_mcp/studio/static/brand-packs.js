@@ -2571,7 +2571,7 @@
     "检查新版本与在线热升级": "Check for Updates & Hot Upgrade",
     "检查更新": "Check Updates",
     "一键升级": "Upgrade Now",
-    "网页端免逐步弹窗兼容模式（默认开启）": "Web AI Seamless Mode (Default On)",
+    "网页端免逐步弹窗兼容模式（默认关闭）": "Web AI Seamless Mode (Default Off)",
     "开启时支持网页端授权后顺畅连续读写与运行；关闭后切换为每次写文件或运行命令前请求逐步弹窗确认": "Allows continuous file edits and command runs after OAuth; turn off to prompt before every write/exec",
     "脱敏项目文本中的通用密钥字面量（如 sk-*）": "Redact Generic Secret Literals in Project Text (e.g. sk-*)",
     "默认关闭以保留项目源码与日志原文（本服务自身连接口令与隧道密钥始终脱敏）；开启后额外自动掩码通用 API 密钥格式": "Off by default to preserve raw source/log text (WebAI2PC's own credentials stay redacted); turn on to mask generic API key patterns",
