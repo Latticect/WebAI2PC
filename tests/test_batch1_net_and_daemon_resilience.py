@@ -394,3 +394,68 @@ def test_item5_shell_quote_folding_opacity_and_json_self_heal(tmp_path: Path) ->
     doc_bak, tag2 = fs_tx.load_json_with_self_heal(cfg_p, default={})
     assert tag2 == "restored_from_bak"
     assert doc_bak == {"port": 8096, "mode": "stable_bak"}
+def test_fold_shell_quote_concatenation_linear_time_no_redos(tmp_path: Path) -> None:
+    """Regression: long unquoted tokens ending in non-delimiters (e.g. Markdown backticks/colons) must not trigger ReDoS."""
+    import time
+
+    # Previously triggered O(2^N) backtracking on 25+ char tokens when any quote existed in the command
+    long_tok = "a" * 80
+    payload = (
+        "gh pr review 16 --comment --body-file - << 'EOF'\n"
+        f"## Review (`feat/maintenance-nic-inject`, `DriverStore/FileRepository/`): `{long_tok}:`\n"
+        "EOF"
+    )
+    t0 = time.perf_counter()
+    folded = guard.fold_shell_quote_concatenation(payload)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    assert elapsed_ms < 100.0, f"fold_shell_quote_concatenation took {elapsed_ms:.1f}ms (possible ReDoS)"
+    assert long_tok in folded
+
+    # Ensure single quoted words remain untouched while multi-segment obfuscation still folds
+    assert guard.fold_shell_quote_concatenation("echo 'hello'") == "echo 'hello'"
+    assert guard.fold_shell_quote_concatenation("a'b'c") == "abc"
+    assert guard.fold_shell_quote_concatenation("'c'a''t /etc/passwd") == "cat /etc/passwd"
+
+    wg = guard.WorkspaceGuard([tmp_path])
+    t1 = time.perf_counter()
+    assert wg.check_command_pipelock(payload, str(tmp_path)) is None
+    assert (time.perf_counter() - t1) * 1000.0 < 200.0
+
+
+def test_atomic_validate_and_replace_exdev_fallback(tmp_path: Path, monkeypatch) -> None:
+    """Regression: EXDEV (cross-mount rename in Docker bind/volume setups) falls back cleanly to target.parent staging."""
+    import errno
+    import os
+    from cosmos_mcp.core import fs_io
+
+    stage_root = tmp_path / "fake_state"
+    stage_root.mkdir()
+    ws_dir = tmp_path / "workspace"
+    ws_dir.mkdir()
+    target = ws_dir / "review.md"
+
+    real_replace = os.replace
+    exdev_calls = []
+
+    def fake_replace(src_p: str, dst_p: str) -> None:
+        if Path(src_p).parent != Path(dst_p).parent:
+            exdev_calls.append((src_p, dst_p))
+            raise OSError(errno.EXDEV, "Invalid cross-device link", src_p, None, dst_p)
+        real_replace(src_p, dst_p)
+
+    monkeypatch.setattr(fs_io.os, "replace", fake_replace)
+    monkeypatch.setattr(fs_io, "resolve_same_volume_staging_dir", lambda *a, **kw: stage_root)
+
+    res = fs_io.atomic_validate_and_replace(
+        target,
+        new_bytes=b"hello exdev fallback\n",
+        state_root=stage_root,
+        workspace_root=ws_dir,
+        save_snapshot=False,
+    )
+    assert res["ok"] is True
+    assert len(exdev_calls) == 1
+    assert target.read_bytes() == b"hello exdev fallback\n"
+    # Verify both external staging file and local fallback temp file are cleaned up
+    assert list(stage_root.glob(".cosmos_stage_*")) == []
+    assert list(ws_dir.glob(".cosmos_stage_*")) == []
