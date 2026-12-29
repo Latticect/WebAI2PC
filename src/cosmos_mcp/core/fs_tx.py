@@ -17,6 +17,7 @@ Pure Python >=3.9 standard-library implementation:
 from __future__ import annotations
 
 import contextlib
+import errno
 import ctypes
 from datetime import datetime, timezone
 import hashlib
@@ -628,15 +629,49 @@ def _deepest_existing_ancestor(path_p: Path) -> Path:
     return cur
 
 
+def _linux_mount_id_for_path(path: Path) -> Optional[str]:
+    """Return the Linux mount_id from `/proc/self/mountinfo` for `path`, distinguishing bind mounts on the same `st_dev`."""
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        target = str(path.resolve())
+        best_len = -1
+        best_mid: Optional[str] = None
+        with open("/proc/self/mountinfo", "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                parts = line.split(" ")
+                if len(parts) < 5:
+                    continue
+                mid = parts[0]
+                mp = parts[4].replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n").replace("\\134", "\\")
+                if mp == "/":
+                    matched = target.startswith("/")
+                else:
+                    matched = target == mp or target.startswith(mp + "/")
+                if matched and len(mp) > best_len:
+                    best_len = len(mp)
+                    best_mid = mid
+        return best_mid
+    except OSError:
+        return None
+
+
 def _same_volume_st_dev(path_a: Path, path_b: Path) -> bool:
-    """Return True iff `path_a` and `path_b` reside on the exact same OS volume via `os.stat().st_dev`."""
+    """Return True iff `path_a` and `path_b` reside on the exact same OS volume/mount (`st_dev` + Linux mount_id)."""
     try:
         anc_a = _deepest_existing_ancestor(path_a.resolve())
         anc_b = _deepest_existing_ancestor(path_b.resolve())
         dev_a = os.stat(anc_a).st_dev
         dev_b = os.stat(anc_b).st_dev
         if dev_a and dev_b:
-            return dev_a == dev_b
+            if dev_a != dev_b:
+                return False
+            if sys.platform.startswith("linux"):
+                mid_a = _linux_mount_id_for_path(anc_a)
+                mid_b = _linux_mount_id_for_path(anc_b)
+                if mid_a is not None and mid_b is not None:
+                    return mid_a == mid_b
+            return True
         if sys.platform == "win32":
             return bool(anc_a.drive) and anc_a.drive.lower() == anc_b.drive.lower()
         return dev_a == dev_b
@@ -1668,14 +1703,32 @@ def _atomic_restore_snapshot_to_target(
                 os.chmod(str(stage_file), eff_mode)
         if is_link_or_junction(target_p):
             raise PermissionError(f"Refusing to overwrite symlink or junction target: {target_p}")
-        for rep_try in range(6):
-            try:
-                os.replace(str(stage_file), str(target_p))
-                break
-            except PermissionError:
-                if rep_try == 5 or find_office_temp_lock_file(target_p) is not None:
+        local_stage_file: Optional[Path] = None
+        try:
+            for rep_try in range(6):
+                try:
+                    os.replace(str(local_stage_file or stage_file), str(target_p))
+                    break
+                except PermissionError:
+                    if rep_try == 5 or find_office_temp_lock_file(target_p) is not None:
+                        raise
+                    time.sleep(0.012 * (rep_try + 1))
+                except OSError as rep_err:
+                    if getattr(rep_err, "errno", None) == errno.EXDEV and local_stage_file is None:
+                        local_stage_file = target_p.parent / f".cosmos_restore_{os.getpid()}_{threading.get_ident()}_{time.time_ns()}{stage_suffix}"
+                        with local_stage_file.open("wb") as lsf:
+                            lsf.write(payload)
+                            lsf.flush()
+                            os.fsync(lsf.fileno())
+                        if eff_mode is not None and (sys.platform != "win32" or (eff_mode & stat.S_IWRITE)):
+                            with contextlib.suppress(OSError):
+                                os.chmod(str(local_stage_file), eff_mode)
+                        continue
                     raise
-                time.sleep(0.012 * (rep_try + 1))
+        finally:
+            if local_stage_file is not None and local_stage_file.exists():
+                with contextlib.suppress(OSError):
+                    local_stage_file.unlink()
         if eff_mode is not None and sys.platform != "win32":
             with contextlib.suppress(OSError):
                 os.chmod(str(target_p), eff_mode)

@@ -23,6 +23,7 @@ import codecs
 import contextlib
 import ctypes
 import difflib
+import errno
 import hashlib
 import io
 import json
@@ -1114,16 +1115,30 @@ def atomic_validate_and_replace(
                         guard=guard,
                     )
 
-            # 5) 6-retry backoff atomic `os.replace`
+            # 5) 6-retry backoff atomic `os.replace` (with EXDEV fallback to target parent for Docker bind/volume mounts)
+            local_stage_file: Optional[Path] = None
             try:
                 for rep_try in range(6):
                     try:
-                        os.replace(str(stage_file), str(tp))
+                        os.replace(str(local_stage_file or stage_file), str(tp))
                         break
                     except PermissionError:
                         if rep_try == 5 or find_office_temp_lock_file(tp) is not None:
                             raise
                         time.sleep(0.012 * (rep_try + 1))
+                    except OSError as rep_err:
+                        if getattr(rep_err, "errno", None) == errno.EXDEV and local_stage_file is None:
+                            local_stage_file = tp.parent / f".cosmos_stage_{os.getpid()}_{threading.get_ident()}_{time.time_ns()}{stage_suffix}"
+                            with local_stage_file.open("wb") as lsf:
+                                lsf.write(new_bytes)
+                                lsf.flush()
+                                os.fsync(lsf.fileno())
+                            if orig_imode is not None:
+                                if sys.platform != "win32" or (orig_imode & stat.S_IWRITE):
+                                    with contextlib.suppress(OSError):
+                                        os.chmod(str(local_stage_file), orig_imode)
+                            continue
+                        raise
                 if orig_imode is not None and sys.platform != "win32":
                     with contextlib.suppress(OSError):
                         os.chmod(str(tp), orig_imode)
@@ -1161,6 +1176,9 @@ def atomic_validate_and_replace(
             if stage_file.exists():
                 with contextlib.suppress(OSError):
                     stage_file.unlink()
+            if "local_stage_file" in locals() and local_stage_file is not None and local_stage_file.exists():
+                with contextlib.suppress(OSError):
+                    local_stage_file.unlink()
 
 
 # ---------------------------------------------------------------------------

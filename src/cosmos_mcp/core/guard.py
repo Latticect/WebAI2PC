@@ -315,28 +315,58 @@ def strip_file_uri(raw_s: str) -> str:
     return "/" + rest.lstrip("/")
 
 
+_EMPTY_QUOTE_MID_RE = re.compile(r"(?<=[A-Za-z0-9_./\\-])(?:\"\"|'')(?=[A-Za-z0-9_./\\-])")
+_EMPTY_QUOTE_END_RE = re.compile(r"(?<=[A-Za-z0-9_./\\-])(?:\"\"|'')(?=\s|$|[;|&<>()])")
+_EMPTY_QUOTE_START_RE = re.compile(r"(?:(?<=^)|(?<=[\s;|&<>(]))(?:\"\"|'')(?=[A-Za-z0-9_./\\-])")
+_SHELL_TOKEN_SCAN_RE = re.compile(r"[^\s;|&<>()]+")
+_SHELL_CONCAT_WORD_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./\\-")
+
+
+def _fold_concat_shell_token(m: re.Match[str]) -> str:
+    """Linear-time O(N) quote-concatenation folder for a single shell token (immune to regex ReDoS)."""
+    tok = m.group(0)
+    if ("'" not in tok) and ('"' not in tok):
+        return tok
+    n = len(tok)
+    i = 0
+    segs = 0
+    out: List[str] = []
+    while i < n:
+        ch = tok[i]
+        if ch in ("'", '"'):
+            j = i + 1
+            while j < n and tok[j] in _SHELL_CONCAT_WORD_CHARS:
+                j += 1
+            if j == i + 1 or j >= n or tok[j] != ch:
+                return tok
+            out.append(tok[i + 1 : j])
+            i = j + 1
+            segs += 1
+        elif ch in _SHELL_CONCAT_WORD_CHARS:
+            j = i + 1
+            while j < n and tok[j] in _SHELL_CONCAT_WORD_CHARS:
+                j += 1
+            out.append(tok[i:j])
+            i = j
+            segs += 1
+        else:
+            return tok
+    if segs < 2:
+        return tok
+    return "".join(out)
+
+
 def fold_shell_quote_concatenation(cmd: str) -> str:
     """
-    Collapse POSIX / cmd / PowerShell adjacent-quote token splitting tricks (e.g. `r''m`, `r\"\"m`, `'t'\"a\"'skkill'`, `ca''t`)
+    Collapse POSIX / cmd / PowerShell adjacent-quote token splitting tricks (e.g. `r''m`, `r""m`, `'t'"a"'skkill'`, `ca''t`)
     into normalized contiguous tokens for conservative static security inspection without altering whitespace boundaries.
     """
     if not cmd or ("'" not in cmd and '"' not in cmd):
         return cmd
-    folded = re.sub(r"(?<=[A-Za-z0-9_./\\-])(?:\"\"|'')(?=[A-Za-z0-9_./\\-])", "", cmd)
-    folded = re.sub(r"(?<=[A-Za-z0-9_./\\-])(?:\"\"|'')(?=\s|$|[;|&<>()])", "", folded)
-    folded = re.sub(r"(?:(?<=^)|(?<=[\s;|&<>(]))(?:\"\"|'')(?=[A-Za-z0-9_./\\-])", "", folded)
-
-    _CONCAT_WORD_RE = re.compile(
-        r"""(?:(?<=^)|(?<=[\s;|&<>(]))(?:[A-Za-z0-9_./\\-]+|'[A-Za-z0-9_./\\-]+'|"[A-Za-z0-9_./\\-]+"){2,}(?=$|[\s;|&<>()])"""
-    )
-
-    def _unquote_seg(m: re.Match[str]) -> str:
-        seg = m.group(0)
-        if ("'" not in seg) and ('"' not in seg):
-            return seg
-        return seg.replace("'", "").replace('"', "")
-
-    return _CONCAT_WORD_RE.sub(_unquote_seg, folded)
+    folded = _EMPTY_QUOTE_MID_RE.sub("", cmd)
+    folded = _EMPTY_QUOTE_END_RE.sub("", folded)
+    folded = _EMPTY_QUOTE_START_RE.sub("", folded)
+    return _SHELL_TOKEN_SCAN_RE.sub(_fold_concat_shell_token, folded)
 
 
 _OPAQUE_SHELL_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
