@@ -1,0 +1,67 @@
+name: Bug 反馈
+description: 报告 WebAI2PC（Studio、连接通道、MCP 工具、安装启动等）的异常或报错
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请先脱敏：**切勿粘贴 `cmcp_` 密钥、OAuth 令牌、备用口令、Cloudflare Token、私钥或个人真实隧道地址。**
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: 涉及模块
+      options:
+        - WebAI2PC Studio（工作台 / 设置）
+        - 连接通道 · OpenSSH 穿透
+        - 连接通道 · Cloudflare 穿透（临时 / 固定网关 / 域名 Tunnel）
+        - 连接通道 · 自有服务
+        - MCP 工具调用（读写 / 命令 / Git / 流水线 / 扩展包）
+        - 安装 / 启动 / 升级 / 卸载（含 uv 环境）
+        - 权限与安全（L1–L4 / OAuth / 授权）
+        - 其他
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述
+      description: 简洁描述遇到了什么问题。
+      placeholder: 例如：点击 Cloudflare 临时穿透启动后一直停留在“启动中”……
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 启动 WebAI2PC Studio
+        2. 进入「设置 → 连接通道」点击……
+        3. 出现报错……
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望行为
+      placeholder: 原本期望发生什么？
+
+  - type: input
+    id: env
+    attributes:
+      label: 运行环境
+      description: 系统、WebAI2PC 版本、Python/uv 版本、AI 宿主（如网页版 Gemini / ChatGPT）。
+      placeholder: 例如：macOS 15 / v1.4.0 / Python 3.12 (uv) / 网页版 Gemini
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 脱敏诊断摘要或日志（可选）
+      description: 可在 Studio 地址框点击「检查连通性 → 复制脱敏摘要」直接粘贴到下方。
+      render: text

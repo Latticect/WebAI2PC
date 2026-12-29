@@ -405,11 +405,9 @@ def test_packaging_deps_bootstrap_degraded_marker_and_cli_update_check(
 
 
 def test_cross_platform_scripts_doctor_scoped_browser_purge_env_and_wsb(tmp_path: Path) -> None:
-    """Verify Item 3 fixes across start/uninstall scripts, `doctor.py`, `.env.example`, and `CosmosMCP_WindowsSandbox.wsb`."""
+    """Verify Item 3 fixes across start scripts, `doctor.py`, `.env.example`, and `CosmosMCP_WindowsSandbox.wsb`."""
     start_bat = (REPO_ROOT / "一键启动_Cosmos_MCP.bat").read_text(encoding="utf-8")
     start_sh = (REPO_ROOT / "start_cosmos_mcp.sh").read_text(encoding="utf-8")
-    uninst_bat = (REPO_ROOT / "一键卸载_Cosmos_MCP.bat").read_text(encoding="utf-8")
-    uninst_sh = (REPO_ROOT / "uninstall_cosmos_mcp.sh").read_text(encoding="utf-8")
 
     for req_tok in ("identity", "export-identity", "import-identity", "bind-desktop", "vps-caddy-snippet", "--stdio", "--version"):
         assert req_tok in start_bat
@@ -421,46 +419,14 @@ def test_cross_platform_scripts_doctor_scoped_browser_purge_env_and_wsb(tmp_path
     assert "start --restart \"$@\"" in start_sh
     assert "permissions --reset-password \"$@\"" in start_sh
 
-    assert "app_src\\cosmos_mcp\\__init__.py" in uninst_bat
-    assert "app_src/cosmos_mcp/__init__.py" in uninst_sh
-    assert "<state_root>/history" in uninst_bat and ".undo_history" not in uninst_bat
-    assert "<state_root>/history" in uninst_sh and ".undo_history" not in uninst_sh
-
     # Line endings hygiene: strict CRLF on `.bat`, strict LF on `.sh`
-    for bat_f in (REPO_ROOT / "一键启动_Cosmos_MCP.bat", REPO_ROOT / "一键卸载_Cosmos_MCP.bat"):
-        raw_b = bat_f.read_bytes()
-        assert b"\r\n" in raw_b and b"\r\r\n" not in raw_b
-        assert b"\n" not in raw_b.replace(b"\r\n", b"")
-    for sh_f in (REPO_ROOT / "start_cosmos_mcp.sh", REPO_ROOT / "uninstall_cosmos_mcp.sh"):
-        assert b"\r" not in sh_f.read_bytes()
+    raw_b = (REPO_ROOT / "一键启动_Cosmos_MCP.bat").read_bytes()
+    assert b"\r\n" in raw_b and b"\r\r\n" not in raw_b
+    assert b"\n" not in raw_b.replace(b"\r\n", b"")
+    assert b"\r" not in (REPO_ROOT / "start_cosmos_mcp.sh").read_bytes()
 
     if sys.platform == "win32":
-        # 1) Simulate `一键卸载_Cosmos_MCP.bat` executed directly inside `<state_root>` where only `app_src/cosmos_mcp/__init__.py` exists
-        st_local_un = tmp_path / "LocalAppDataCosmosMCP"
-        ws_local_un = tmp_path / "ws_local_un"
-        ws_local_un.mkdir(parents=True)
-        cli.ensure_standalone_state(st_local_un, workspace_roots=[str(ws_local_un)], tunnel_mode="local")
-        bootstrap.sync_portable_app_src(st_local_un, source_src_dir=REPO_ROOT / "src")
-        assert (st_local_un / "app_src" / "cosmos_mcp" / "__init__.py").is_file()
-        assert not (st_local_un / "src").exists()
-        copied_un_bat = st_local_un / "一键卸载_Cosmos_MCP.bat"
-        shutil.copy2(REPO_ROOT / "一键卸载_Cosmos_MCP.bat", copied_un_bat)
-
-        proc_un = subprocess.run(
-            ["cmd.exe", "/d", "/c", str(copied_un_bat), "--state-dir", str(st_local_un), "--dry-run", "--json"],
-            cwd=str(st_local_un),
-            env={**os.environ, "COSMOS_NO_PAUSE": "1"},
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=25.0,
-            creationflags=_POPEN_FLAGS,
-        )
-        assert proc_un.returncode == 0, proc_un.stderr + proc_un.stdout
-        assert json.loads(proc_un.stdout)["ok"] is True
-
-        # 2) Simulate `一键启动_Cosmos_MCP.bat` with broken `python-embed\python.exe` falling back to system Python + `restart`/`--version`
+        # Simulate `一键启动_Cosmos_MCP.bat` with broken `python-embed\python.exe` falling back to system Python + `restart`/`--version`
         fake_bundle = tmp_path / "bundle_broken_embed"
         (fake_bundle / "src").mkdir(parents=True)
         shutil.copytree(REPO_ROOT / "src" / "cosmos_mcp", fake_bundle / "src" / "cosmos_mcp")
@@ -542,8 +508,6 @@ def test_ci_preflight_selector_and_ci_workflow_filters() -> None:
         "THIRD_PARTY_NOTICES.md",
         "一键启动_Cosmos_MCP.bat",
         "start_cosmos_mcp.sh",
-        "一键卸载_Cosmos_MCP.bat",
-        "uninstall_cosmos_mcp.sh",
     ):
         suites = pf.select_impacted_test_files([pkg_file])
         assert "tests/test_release_security_gates.py" in suites, (pkg_file, suites)

@@ -37,18 +37,18 @@ def test_launcher_python310_fstring_compat_and_script_line_endings() -> None:
                             seg = ast.get_source_segment(src, val) or ""
                             assert "\\" not in seg, f"Python <3.12 f-string backslash in {mod_name}:{val.lineno}: {seg}"
 
-    bat_path = REPO_ROOT / "一键卸载_Cosmos_MCP.bat"
-    sh_path = REPO_ROOT / "uninstall_cosmos_mcp.sh"
-    assert bat_path.is_file()
-    assert sh_path.is_file()
+    start_bat = REPO_ROOT / "一键启动_Cosmos_MCP.bat"
+    start_sh = REPO_ROOT / "start_cosmos_mcp.sh"
+    assert start_bat.is_file()
+    assert start_sh.is_file()
 
-    bat_raw = bat_path.read_bytes()
+    bat_raw = start_bat.read_bytes()
     assert not bat_raw.startswith(b"\xef\xbb\xbf"), "BAT script must be UTF-8 without BOM"
     assert b"\r\n" in bat_raw
     assert b"\r\r\n" not in bat_raw
     assert b"\n" not in bat_raw.replace(b"\r\n", b""), "BAT script must use strict CRLF line endings"
 
-    sh_raw = sh_path.read_bytes()
+    sh_raw = start_sh.read_bytes()
     assert not sh_raw.startswith(b"\xef\xbb\xbf")
     assert b"\r" not in sh_raw, "Shell script must use strict LF line endings"
 
@@ -458,8 +458,8 @@ def test_cli_passwordless_identity_uses_random_local_key_and_rejects_legacy_publ
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows `.bat` subprocess test")
 def test_oneclick_uninstall_bat_real_subprocess_dry_run_and_purge_e2e(tmp_path: Path) -> None:
-    """5) Execute `一键卸载_Cosmos_MCP.bat --dry-run --json` and `--purge -y --json` end-to-end in real subprocess."""
-    bat_path = REPO_ROOT / "一键卸载_Cosmos_MCP.bat"
+    """5) Execute `一键启动_Cosmos_MCP.bat uninstall --dry-run --json` and `--purge -y --json` end-to-end in real subprocess."""
+    bat_path = REPO_ROOT / "一键启动_Cosmos_MCP.bat"
     st_dir = tmp_path / "state_bat_e2e"
     ws_dir = tmp_path / "ws_bat_e2e"
     ws_dir.mkdir(parents=True)
@@ -478,9 +478,9 @@ def test_oneclick_uninstall_bat_real_subprocess_dry_run_and_purge_e2e(tmp_path: 
     env["COSMOS_NO_PAUSE"] = "1"
     env["PYTEST_CURRENT_TEST"] = "test_oneclick_uninstall_bat"
 
-    # Step 1: `--dry-run --json`
+    # Step 1: `uninstall --dry-run --json`
     proc_dry = subprocess.run(
-        ["cmd.exe", "/d", "/c", str(bat_path), "--state-dir", str(st_dir), "--dry-run", "--json"],
+        ["cmd.exe", "/d", "/c", str(bat_path), "uninstall", "--state-dir", str(st_dir), "--dry-run", "--json"],
         cwd=str(REPO_ROOT),
         env=env,
         stdin=subprocess.DEVNULL,
@@ -496,9 +496,9 @@ def test_oneclick_uninstall_bat_real_subprocess_dry_run_and_purge_e2e(tmp_path: 
     assert dry_doc["dry_run"] is True
     assert st_dir.is_dir()
 
-    # Step 2: `--purge -y --json`
+    # Step 2: `uninstall --purge -y --json`
     proc_purge = subprocess.run(
-        ["cmd.exe", "/d", "/c", str(bat_path), "--state-dir", str(st_dir), "--purge", "-y", "--json"],
+        ["cmd.exe", "/d", "/c", str(bat_path), "uninstall", "--state-dir", str(st_dir), "--purge", "-y", "--json"],
         cwd=str(REPO_ROOT),
         env=env,
         stdin=subprocess.DEVNULL,

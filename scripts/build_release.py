@@ -103,8 +103,6 @@ REQUIRED_ASSET_FILES: Tuple[str, ...] = (
 GENERATED_LAUNCHERS: Tuple[str, ...] = (
     "一键启动_Cosmos_MCP.bat",
     "start_cosmos_mcp.sh",
-    "一键卸载_Cosmos_MCP.bat",
-    "uninstall_cosmos_mcp.sh",
 )
 REQUIRED_EMBED_PACKAGES: Tuple[str, ...] = (
     "mcp",

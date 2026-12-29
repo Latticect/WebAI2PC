@@ -178,8 +178,6 @@ _RELEASE_AND_SCRIPT_FILES: frozenset[str] = frozenset(
         ".env.example",
         "一键启动_Cosmos_MCP.bat",
         "start_cosmos_mcp.sh",
-        "一键卸载_Cosmos_MCP.bat",
-        "uninstall_cosmos_mcp.sh",
     }
 )
 
@@ -289,8 +287,6 @@ def select_impacted_test_files(changed_paths: Iterable[str], root: Path = REPO_R
             or rel.startswith("sandbox/")
         ):
             _add("tests/test_release_security_gates.py", "tests/test_s5_packs_and_release.py")
-            if rel in ("一键卸载_Cosmos_MCP.bat", "uninstall_cosmos_mcp.sh"):
-                _add("tests/test_oneclick_uninstall.py")
             if re.fullmatch(r"PRIVACY.*\.md", rel) is not None:
                 _add("tests/test_ai_accessible_tutorials.py")
         elif (

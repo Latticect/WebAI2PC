@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 使用文档与排障手册
+    url: https://github.com/Latticect/WebAI2PC/blob/main/docs/README.md
+    about: 常见配置、Gemini/ChatGPT 绑定与三大连接通道排障说明
+  - name: 兼容性矩阵
+    url: https://github.com/Latticect/WebAI2PC/blob/main/COMPATIBILITY.md
+    about: 查看各宿主账号条件、系统支持与工具能力边界
+  - name: 安全漏洞报告
+    url: https://github.com/Latticect/WebAI2PC/blob/main/SECURITY.md
+    about: 发现安全漏洞请按 SECURITY.md 指引私下沟通，切勿公开提交 Issue
