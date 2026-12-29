@@ -29,6 +29,22 @@ probe_core_deps() {
     "${cand}" -B -c "import mcp, starlette, uvicorn, websockets, pydantic, multipart, cryptography" >/dev/null 2>&1
 }
 
+find_uv() {
+    local u
+    u="$(command -v uv 2>/dev/null || true)"
+    if [[ -n "${u}" && -x "${u}" ]]; then
+        echo "${u}"
+        return 0
+    fi
+    for u in "${HOME}/.local/bin/uv" "${HOME}/.cargo/bin/uv"; do
+        if [[ -x "${u}" ]]; then
+            echo "${u}"
+            return 0
+        fi
+    done
+    return 1
+}
+
 PY_BIN=""
 if [[ -n "${PYTHON:-}" ]] && probe_py "${PYTHON}"; then
     if [[ "${PYTHON}" != */* ]]; then
@@ -68,6 +84,23 @@ else
             fi
         done
     fi
+    if [[ -z "${PY_BIN}" ]]; then
+        UV_BIN="$(find_uv || true)"
+        if [[ -n "${UV_BIN}" ]]; then
+            UV_FOUND="$("${UV_BIN}" python find '>=3.10,<3.15' 2>/dev/null || true)"
+            if [[ -n "${UV_FOUND}" ]] && probe_py "${UV_FOUND}"; then
+                PY_BIN="${UV_FOUND}"
+            elif [[ "${COSMOS_NO_UV_INSTALL:-}" != "1" ]]; then
+                echo "未检测到 Python 3.10~3.14，正在通过 uv 自动安装 Python 3.12..." >&2
+                if "${UV_BIN}" python install 3.12 >&2; then
+                    UV_FOUND="$("${UV_BIN}" python find 3.12 2>/dev/null || true)"
+                    if [[ -n "${UV_FOUND}" ]] && probe_py "${UV_FOUND}"; then
+                        PY_BIN="${UV_FOUND}"
+                    fi
+                fi
+            fi
+        fi
+    fi
     if [[ -z "${PY_BIN}" && -x "${SCRIPT_DIR}/python-embed/bin/python3" ]] && probe_py "${SCRIPT_DIR}/python-embed/bin/python3"; then
         PY_BIN="${SCRIPT_DIR}/python-embed/bin/python3"
     elif [[ -z "${PY_BIN}" && -x "${SCRIPT_DIR}/python-embed/bin/python" ]] && probe_py "${SCRIPT_DIR}/python-embed/bin/python"; then
@@ -80,22 +113,26 @@ else
 fi
 
 if [[ -z "${PY_BIN}" ]]; then
-    echo "未检测到可用的 Python 3.10~3.14 环境，请先从 python.org、Homebrew 或 uv 安装 Python 3.12。" >&2
+    echo "未检测到可用的 Python 3.10~3.14 环境。建议安装 uv（https://docs.astral.sh/uv/）或 Python 3.12 后重试。" >&2
     exit 1
 fi
+
+run_cli() {
+    exec "${PY_BIN}" -B -c "import os,sys; p=os.environ.get('COSMOS_REPO_SRC',''); p and p not in sys.path and sys.path.insert(0,p); from cosmos_mcp.launcher.cli import main; raise SystemExit(main(sys.argv[1:]))" "$@"
+}
 
 FIRST_ARG="${1:-}"
 case "${FIRST_ARG}" in
     restart)
         shift
-        exec "${PY_BIN}" -B -c "import os,sys; p=os.environ.get('COSMOS_REPO_SRC',''); p and p not in sys.path and sys.path.insert(0,p); from cosmos_mcp.launcher.cli import main; raise SystemExit(main(sys.argv[1:]))" start --restart "$@"
+        run_cli start --restart "$@"
         ;;
     reset-password)
         shift
-        exec "${PY_BIN}" -B -c "import os,sys; p=os.environ.get('COSMOS_REPO_SRC',''); p and p not in sys.path and sys.path.insert(0,p); from cosmos_mcp.launcher.cli import main; raise SystemExit(main(sys.argv[1:]))" permissions --reset-password "$@"
+        run_cli permissions --reset-password "$@"
         ;;
     start|panel|stop|status|doctor|permissions|agent-setup|uninstall|setup|daemon|stdio|identity|export-identity|import-identity|bind-desktop|vps-caddy-snippet|update|--stdio|--help|-h|--version)
-        exec "${PY_BIN}" -B -c "import os,sys; p=os.environ.get('COSMOS_REPO_SRC',''); p and p not in sys.path and sys.path.insert(0,p); from cosmos_mcp.launcher.cli import main; raise SystemExit(main(sys.argv[1:]))" "$@"
+        run_cli "$@"
         ;;
 esac
 
@@ -109,4 +146,4 @@ if [[ -t 0 && "${COSMOS_NO_MENU:-}" != "1" && "${COSMOS_NO_PAUSE:-}" != "1" && "
 else
     ENTRY_CMD="start"
 fi
-exec "${PY_BIN}" -B -c "import os,sys; p=os.environ.get('COSMOS_REPO_SRC',''); p and p not in sys.path and sys.path.insert(0,p); from cosmos_mcp.launcher.cli import main; raise SystemExit(main(sys.argv[1:]))" "${ENTRY_CMD}" "${BROWSER_FLAG}" "$@"
+run_cli "${ENTRY_CMD}" "${BROWSER_FLAG}" "$@"

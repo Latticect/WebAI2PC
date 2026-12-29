@@ -2662,10 +2662,11 @@ def _cmd_panel(args: argparse.Namespace) -> int:
         print("  2. 关闭服务")
         print("  3. 查看运行状态")
         print("  4. 从 GitHub 更新并重启（自动拉取覆盖）")
+        print("  5. 卸载服务（标准 / 彻底粉碎凭据）")
         print("  0. 退出面板（后台服务保持运行）")
         print("========================================")
         try:
-            choice = input("请选择操作 [0-4]: ").strip()
+            choice = input("请选择操作 [0-5]: ").strip()
         except (EOFError, KeyboardInterrupt):
             print("\n已退出管理面板，后台服务仍保持运行。")
             return 0
@@ -2710,6 +2711,26 @@ def _cmd_panel(args: argparse.Namespace) -> int:
                     print("更新后重启失败，请查看上方提示信息。")
             else:
                 print(f"更新失败：{upd.get('error') or '未知错误'}")
+        elif choice == "5":
+            print("")
+            print("卸载方式（仅清理软件环境与本地配置，不会触碰个人项目代码目录）：")
+            print("  [1] 标准卸载（保留修改撤回快照，默认）")
+            print("  [2] 彻底卸载并粉碎凭据（清空 state 目录）")
+            print("  [Q] 取消返回")
+            try:
+                un_sel = input("请选择卸载方式 [1/2/Q] (回车取消): ").strip().lower()
+            except (EOFError, KeyboardInterrupt):
+                print("\n已取消卸载。")
+                continue
+            if un_sel in ("", "q"):
+                print("已取消卸载，返回管理面板。")
+                continue
+            un_args = ["uninstall", "--purge", "-y"] if un_sel == "2" else ["uninstall", "-y"]
+            rc = _run_sub_cli(un_args)
+            if rc == 0:
+                print("卸载完成，已退出管理面板。")
+                return 0
+            print("卸载失败，请查看上方提示信息。")
         elif choice == "0":
             print("已退出管理面板，后台服务仍保持运行。")
             return 0

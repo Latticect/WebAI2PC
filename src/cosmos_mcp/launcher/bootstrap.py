@@ -1356,6 +1356,28 @@ def _run_pip_streaming(
     return int(rc), "\n".join(captured_lines)[-900:]
 
 
+def find_uv_exe() -> Optional[str]:
+    """Locate `uv` executable on PATH or common user installation directories."""
+    uv_bin = shutil.which("uv")
+    if uv_bin:
+        return uv_bin
+    home = Path.home()
+    candidates: List[Path] = [
+        home / ".local" / "bin" / ("uv.exe" if os.name == "nt" else "uv"),
+        home / ".cargo" / "bin" / ("uv.exe" if os.name == "nt" else "uv"),
+    ]
+    if os.name == "nt":
+        for env_key in ("LOCALAPPDATA", "USERPROFILE"):
+            base = os.environ.get(env_key, "")
+            if base:
+                candidates.append(Path(base) / "uv" / "uv.exe")
+                candidates.append(Path(base) / ".local" / "bin" / "uv.exe")
+    for cand in candidates:
+        if cand.is_file():
+            return str(cand)
+    return None
+
+
 def pip_install_with_mirror_fallback(
     python_exe: str | Path,
     specs: Sequence[str],
@@ -1364,16 +1386,81 @@ def pip_install_with_mirror_fallback(
     primary_timeout_sec: int = PRIMARY_PYPI_TIMEOUT_SEC,
     mirror_timeout_sec: int = FALLBACK_MIRROR_TIMEOUT_SEC,
 ) -> Dict[str, object]:
-    """Install `specs` trying local wheelhouse (`--no-index --find-links`) -> default/pip.conf -> Tsinghua mirror."""
+    """Install `specs` preferring `uv pip install` when available, then falling back to `python -m pip` across wheelhouse -> default -> Tsinghua mirror."""
     if not specs:
         return {"ok": True, "source": "noop", "elapsed_sec": 0.0}
 
     t0 = time.monotonic()
     py_s = str(python_exe)
+    uv_bin = find_uv_exe()
     attempts: List[Dict[str, object]] = []
     eff_wh = Path(wheelhouse_dir).expanduser().resolve() if wheelhouse_dir is not None else find_wheelhouse_dir()
     find_links_args = ["--find-links", str(eff_wh)] if (eff_wh is not None and eff_wh.is_dir()) else []
     pkg_preview = ", ".join(str(s).split(">=")[0].split("<")[0].split(";")[0].strip() for s in specs[:5])
+
+    def _run_installer(base_cmd: List[str], *, label: str, source: str, timeout_sec: float, strip_proxy: bool, extra: Optional[Dict[str, object]] = None) -> Optional[Dict[str, object]]:
+        try:
+            rc, tail = _run_pip_streaming(
+                base_cmd,
+                timeout_sec=timeout_sec,
+                env=_clean_subproc_env(strip_proxy=strip_proxy),
+                progress_label_zh=label,
+            )
+            if rc == 0:
+                _emit_bootstrap_progress(f"{source} 依赖安装完成。")
+                res: Dict[str, object] = {
+                    "ok": True,
+                    "source": source,
+                    "elapsed_sec": round(time.monotonic() - t0, 3),
+                }
+                if extra:
+                    res.update(extra)
+                if attempts:
+                    res["fallback_from"] = attempts
+                return res
+            attempts.append({"source": source, "returncode": rc, "stderr_tail": tail[-600:]})
+        except subprocess.TimeoutExpired:
+            attempts.append({"source": source, "error": f"timeout>{int(timeout_sec)}s"})
+        except Exception as exc:
+            attempts.append({"source": source, "error": str(exc)})
+        return None
+
+    # 1) Fast path: `uv pip install` when uv is available
+    if uv_bin:
+        uv_base = [uv_bin, "pip", "install", "--python", py_s]
+        if find_links_args:
+            ok_wh = _run_installer(
+                [*uv_base, "--no-index", *find_links_args, *specs],
+                label=f"正在通过 uv 从随包离线目录安装运行组件（{pkg_preview}）...",
+                source="uv_local_wheelhouse",
+                timeout_sec=90.0,
+                strip_proxy=True,
+                extra={"wheelhouse": str(eff_wh)},
+            )
+            if ok_wh is not None:
+                return ok_wh
+        ok_uv = _run_installer(
+            [*uv_base, *find_links_args, *specs],
+            label=f"首次运行正在通过 uv 快速准备 Python 依赖（{pkg_preview}）...",
+            source="uv_default_or_env",
+            timeout_sec=float(max(primary_timeout_sec * 3, 60)),
+            strip_proxy=False,
+            extra={"index_url": os.environ.get("UV_INDEX_URL") or os.environ.get("PIP_INDEX_URL") or PRIMARY_PYPI_INDEX},
+        )
+        if ok_uv is not None:
+            return ok_uv
+        ok_uv_mirror = _run_installer(
+            [*uv_base, "--index-url", FALLBACK_TSINGHUA_INDEX, *find_links_args, *specs],
+            label=f"uv 默认源响应较慢，已切换国内镜像源继续下载（{pkg_preview}）...",
+            source="uv_tsinghua_mirror",
+            timeout_sec=float(max(mirror_timeout_sec + 30, 150)),
+            strip_proxy=True,
+            extra={"index_url": FALLBACK_TSINGHUA_INDEX},
+        )
+        if ok_uv_mirror is not None:
+            return ok_uv_mirror
+
+    # 2) Fallback: standard `python -m pip install`
 
     if find_links_args:
         cmd_wh = [
@@ -1611,17 +1698,21 @@ def ensure_runtime_environment(
                         "app_src": str(app_src) if app_src else "",
                     }
 
+    uv_bin = find_uv_exe()
     found = find_suitable_python(preferred_python)
-    if found is None:
+    if found is None and uv_bin is None:
         return {
             "ok": False,
             "error": "python_310_314_not_found",
-            "detail": "未检测到可用的 Python 3.10~3.14 解释器，请先安装 Python 3.11 或 3.12（勾选 Add to PATH）。",
+            "detail": "未检测到可用的 Python 3.10~3.14 解释器或 uv，请先安装 uv 或 Python 3.11/3.12（勾选 Add to PATH）。",
         }
-    base_exe, base_ver = found
+    if found is not None:
+        base_exe, base_ver = found
+    else:
+        base_exe, base_ver = "", (3, 12, 0)
 
     # Fast self-contained `.venv` creation (`--system-site-packages` + `cosmos_mcp_src.pth`) when host already satisfies deps
-    if allow_ambient_passthrough and not extra_pip_specs and check_runtime_deps_ready(base_exe, extra_imports=extra_imports):
+    if allow_ambient_passthrough and base_exe and not extra_pip_specs and check_runtime_deps_ready(base_exe, extra_imports=extra_imports):
         venv_dir.parent.mkdir(parents=True, exist_ok=True)
         if not venv_py.is_file():
             p_fast = subprocess.run(
@@ -1656,7 +1747,35 @@ def ensure_runtime_environment(
                 }
 
     venv_dir.parent.mkdir(parents=True, exist_ok=True)
-    if not venv_py.is_file():
+    used_uv_venv = False
+    if not venv_py.is_file() and uv_bin:
+        uv_py_spec = base_exe if base_exe else "3.12"
+        p_uv_venv = subprocess.run(
+            [uv_bin, "venv", "--python", uv_py_spec, str(venv_dir)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120.0,
+            env=_clean_subproc_env(),
+            creationflags=_popen_flags(),
+        )
+        if p_uv_venv.returncode == 0 and venv_py.is_file():
+            used_uv_venv = True
+            probed_uv = probe_python_version([str(venv_py)])
+            if probed_uv is not None:
+                _, base_ver = probed_uv
+        elif not base_exe:
+            return {
+                "ok": False,
+                "error": "venv_create_failed",
+                "detail": (p_uv_venv.stderr or "uv 创建虚拟环境失败")[-600:],
+            }
+        elif venv_dir.exists():
+            safe_trash_file(venv_dir, reason="uv_venv_fallback_stdlib", undo_dir=state_root / ".undo_history")
+
+    if not venv_py.is_file() and base_exe:
         p_venv = subprocess.run(
             [base_exe, "-B", "-m", "venv", str(venv_dir)],
             stdin=subprocess.DEVNULL,
@@ -1697,11 +1816,11 @@ def ensure_runtime_environment(
                         "detail": (p_nopip.stderr or p_venv.stderr or "创建虚拟环境失败")[-600:],
                     }
 
-    if not heal_missing_pip(venv_py, base_exe, undo_dir=state_root / ".undo_history"):
+    if not uv_bin and not used_uv_venv and not heal_missing_pip(venv_py, base_exe, undo_dir=state_root / ".undo_history"):
         return {
             "ok": False,
             "error": "ensurepip_heal_failed",
-            "detail": "当前系统 Python 缺失 pip/ensurepip 且自动修复失败（Linux 请运行 apt install python3-venv python3-pip）。",
+            "detail": "当前系统 Python 缺失 pip/ensurepip 且自动修复失败（Linux 请运行 apt install python3-venv python3-pip，或安装 uv）。",
         }
 
     wh_dir = find_wheelhouse_dir()

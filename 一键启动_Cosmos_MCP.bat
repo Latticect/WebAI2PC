@@ -25,7 +25,7 @@ if defined _COSMOS_SILENT set "_COSMOS_CMD=start"
 if defined COSMOS_NO_MENU set "_COSMOS_CMD=start"
 
 if not defined _COSMOS_PASSTHROUGH if not defined _COSMOS_SILENT (
-    echo 正在启动 Cosmos MCP 本地服务与控制面板（首次运行将自动准备独立运行环境并开启加密连接通道）...
+    echo 正在启动 Cosmos MCP 本地服务与管理面板（优先使用 uv 管理环境；面板内已集成启停/更新/卸载）...
 )
 
 REM 1) 优先检查随包附带的绿色免安装解释器 python-embed\python.exe（需通过 probe_core_deps 核心包校验）
@@ -117,11 +117,24 @@ if not defined COSMOS_PY_EXE if defined LOCALAPPDATA (
     )
 )
 
+REM 4c) 若本机安装了 uv，尝试用 uv python find 获取 Python 3.10~3.14
+if not defined COSMOS_PY_EXE (
+    set "_COSMOS_UV="
+    for /f "delims=" %%U in ('where uv 2^>nul') do if not defined _COSMOS_UV set "_COSMOS_UV=%%~fU"
+    if not defined _COSMOS_UV if exist "%USERPROFILE%\.local\bin\uv.exe" set "_COSMOS_UV=%USERPROFILE%\.local\bin\uv.exe"
+    if defined _COSMOS_UV (
+        for /f "delims=" %%P in ('"%_COSMOS_UV%" python find ">=3.10,<3.15" 2^>nul') do (
+            if not defined COSMOS_PY_EXE call :probe_candidate "%%~fP"
+        )
+    )
+)
+
 REM 5) 全部未找到时打印清晰中文指引
 if not defined COSMOS_PY_EXE (
     echo 未检测到可用的真实 Python 3.10~3.14 环境（已自动跳过微软商店 WindowsApps 空壳）。
-    echo 解决方式 1：前往 https://www.python.org/downloads/ 下载安装 Python 3.12，安装首屏勾选 Add Python to PATH。
-    echo 解决方式 2：直接下载带内置运行环境的 Cosmos MCP 完整绿色包解压后双击运行。
+    echo 解决方式 1：安装 uv（https://docs.astral.sh/uv/）自动管理 Python 与依赖。
+    echo 解决方式 2：前往 https://www.python.org/downloads/ 下载安装 Python 3.12，安装首屏勾选 Add Python to PATH。
+    echo 解决方式 3：直接下载带内置运行环境的 Cosmos MCP 完整绿色包解压后双击运行。
     if not defined _COSMOS_SILENT pause
     exit /b 1
 )

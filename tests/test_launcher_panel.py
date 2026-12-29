@@ -131,3 +131,74 @@ def test_cmd_panel_interactive_choices_and_eof(
     monkeypatch.setattr("builtins.input", _raise_eof)
     assert cli._cmd_panel(_make_panel_args(tmp_path / "st")) == 0
     assert "已退出管理面板" in capsys.readouterr().out
+
+
+def test_cmd_panel_uninstall_cancel_standard_and_purge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("COSMOS_NO_MENU", raising=False)
+    monkeypatch.delenv("COSMOS_NO_PAUSE", raising=False)
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(cli, "_cmd_setup_or_start", lambda args, is_setup=False: 0)
+
+    calls: list[list[str]] = []
+
+    def _fake_run(cmd: list[str], check: bool = False) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(subprocess, "run", _fake_run)
+
+    # Cancel returns to panel then 0 exits
+    inputs = iter(["5", "q", "0"])
+    monkeypatch.setattr("builtins.input", lambda _prompt="": next(inputs))
+    assert cli._cmd_panel(_make_panel_args(tmp_path / "st")) == 0
+    assert calls == []
+
+    # Standard uninstall runs uninstall -y and exits panel
+    inputs = iter(["5", "1"])
+    monkeypatch.setattr("builtins.input", lambda _prompt="": next(inputs))
+    assert cli._cmd_panel(_make_panel_args(tmp_path / "st")) == 0
+    assert calls[-1][-2:] == ["uninstall", "-y"]
+
+    # Purge uninstall runs uninstall --purge -y and exits panel
+    inputs = iter(["5", "2"])
+    monkeypatch.setattr("builtins.input", lambda _prompt="": next(inputs))
+    assert cli._cmd_panel(_make_panel_args(tmp_path / "st")) == 0
+    assert calls[-1][-3:] == ["uninstall", "--purge", "-y"]
+
+
+def test_pip_install_prefers_uv_when_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cosmos_mcp.launcher import bootstrap
+
+    seen_cmds: list[list[str]] = []
+    monkeypatch.setattr(bootstrap, "find_uv_exe", lambda: "/usr/local/bin/uv")
+    monkeypatch.setattr(bootstrap, "find_wheelhouse_dir", lambda: None)
+
+    def _fake_stream(cmd: list[str], **kw: object) -> tuple[int, str]:
+        seen_cmds.append(cmd)
+        return (0, "ok")
+
+    monkeypatch.setattr(bootstrap, "_run_pip_streaming", _fake_stream)
+    res = bootstrap.pip_install_with_mirror_fallback(tmp_path / "py", ["starlette>=0.38"])
+    assert res["ok"] is True
+    assert res["source"] == "uv_default_or_env"
+    assert seen_cmds[0][:5] == ["/usr/local/bin/uv", "pip", "install", "--python", str(tmp_path / "py")]
+
+    # When uv fails all sources, it falls back to python -m pip
+    seen_cmds.clear()
+
+    def _uv_fail_pip_ok(cmd: list[str], **kw: object) -> tuple[int, str]:
+        seen_cmds.append(cmd)
+        if cmd[0] == "/usr/local/bin/uv":
+            return (1, "uv failed")
+        return (0, "pip ok")
+
+    monkeypatch.setattr(bootstrap, "_run_pip_streaming", _uv_fail_pip_ok)
+    res2 = bootstrap.pip_install_with_mirror_fallback(tmp_path / "py", ["starlette>=0.38"])
+    assert res2["ok"] is True
+    assert res2["source"] == "default_or_pip_conf"
+    assert any(c[0] == str(tmp_path / "py") and "pip" in c for c in seen_cmds)
