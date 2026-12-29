@@ -751,3 +751,259 @@ def test_studio_custom_env_ui_contract() -> None:
         assert el_id in js_txt, f"Missing #{el_id} wiring in studio.js"
     for tok in ("/api/studio/env", 'action: "set"', 'action: "unset"', 'action: "clear"'):
         assert tok in js_txt, f"Missing {tok} in studio.js"
+
+
+def test_studio_remote_unlock_renders_dashboard_without_refresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import re
+
+    monkeypatch.setenv("COSMOS_DISABLE_HOST_ENV_PROBE", "1")
+    studio_pw = "TestStudioPass#2026"
+    monkeypatch.setenv("COSMOS_STUDIO_PASSWORD", studio_pw)
+    st_dir = tmp_path / "st_remote_unlock"
+    ws_dir = tmp_path / "ws_remote_unlock"
+    ws_dir.mkdir(parents=True, exist_ok=True)
+    port = 18979
+    pub_origin = "https://demo.example.com"
+    app = create_standalone_app(
+        state_dir=str(st_dir),
+        workspace=str(ws_dir),
+        tier="L3",
+        prefix="pc",
+        tunnel_mode="custom",
+        public_url=pub_origin,
+        port=port,
+    )
+    with TestClient(app, base_url=pub_origin, client=("203.0.113.10", 54321)) as client:
+        r_page = client.get("/studio")
+        assert r_page.status_code == 200
+        m_boot = re.search(r'<script[^>]*id="studio-boot-data"[^>]*>(.*?)</script>', r_page.text, re.S)
+        assert m_boot is not None, "Missing #studio-boot-data in /studio HTML"
+        boot_doc = json.loads(m_boot.group(1))
+        assert boot_doc["locked"] is True
+
+        r_unlock = client.post(
+            "/api/studio/unlock",
+            json={"owner_password": studio_pw, "csrf": boot_doc["csrf_token"]},
+            headers={"Origin": pub_origin},
+        )
+        assert r_unlock.status_code == 200, r_unlock.text
+        assert "cosmos_studio_sid" in r_unlock.headers.get("set-cookie", "")
+        unlock_doc = r_unlock.json()
+        assert unlock_doc["ok"] is True
+        assert unlock_doc["locked"] is False
+        assert unlock_doc["unlocked"] is True
+        assert "env_status" in unlock_doc
+
+        r_env = client.get("/api/studio/env", headers={"X-Studio-CSRF": unlock_doc["csrf_token"]})
+        assert r_env.status_code == 200, r_env.text
+        env_doc = r_env.json()
+        assert env_doc["ok"] is True
+
+    node_exe = shutil.which("node")
+    if not node_exe:
+        pytest.skip("node not available for JS unlock runtime harness")
+
+    js_path = REPO_ROOT / "src" / "cosmos_mcp" / "studio" / "static" / "studio.js"
+    harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const payload = JSON.parse(fs.readFileSync(0, "utf8"));
+
+const errors = [];
+const fetchedUrls = [];
+const elements = new Map();
+
+function makeEl(id, tag = "div") {
+  const listeners = new Map();
+  const attrs = new Map();
+  const el = {
+    id,
+    tagName: tag.toUpperCase(),
+    value: "",
+    textContent: "",
+    innerHTML: "",
+    className: "",
+    checked: false,
+    disabled: false,
+    style: { display: "", cssText: "" },
+    dataset: {},
+    children: [],
+    classList: {
+      add() {}, remove() {}, toggle() {}, contains() { return false; },
+    },
+    setAttribute(k, v) { attrs.set(k, String(v)); },
+    getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+    hasAttribute(k) { return attrs.has(k); },
+    removeAttribute(k) { attrs.delete(k); },
+    appendChild(c) { this.children.push(c); return c; },
+    removeChild(c) { this.children = this.children.filter((x) => x !== c); },
+    get firstChild() { return this.children[0] || null; },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    dispatchEvent(ev) {
+      for (const fn of listeners.get(ev.type) || []) fn(ev);
+    },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    focus() {},
+    blur() {},
+    click() { this.dispatchEvent({ type: "click", preventDefault() {}, target: this }); },
+    scrollIntoView() {},
+    closest() { return null; },
+    contains() { return false; },
+  };
+  if (id) elements.set(id, el);
+  return el;
+}
+
+const bootEl = makeEl("studio-boot-data", "script");
+bootEl.textContent = JSON.stringify(payload.boot);
+const lockPanel = makeEl("remote-lock-panel", "section");
+lockPanel.style.display = "none";
+const mainContent = makeEl("studio-main-content", "main");
+mainContent.style.display = "block";
+const unlockForm = makeEl("remote-unlock-form", "form");
+const pwInput = makeEl("remote-pw-input", "input");
+const envSub = makeEl("studio-env-sub", "div");
+const envList = makeEl("studio-custom-env-list", "ul");
+const clearBtn = makeEl("clear-custom-env-btn", "button");
+const csrfMeta = makeEl("", "meta");
+csrfMeta.setAttribute("content", payload.boot.csrf_token || "");
+
+const docListeners = new Map();
+const document = {
+  readyState: "complete",
+  documentElement: makeEl("html", "html"),
+  body: makeEl("body", "body"),
+  head: makeEl("head", "head"),
+  getElementById(id) {
+    if (!elements.has(id)) makeEl(id);
+    return elements.get(id);
+  },
+  querySelector(sel) {
+    if (sel === 'meta[name="studio-csrf"]') return csrfMeta;
+    return null;
+  },
+  querySelectorAll() { return []; },
+  createElement(tag) { return makeEl("", tag); },
+  createTextNode(t) { return { textContent: String(t) }; },
+  addEventListener(type, fn) {
+    if (!docListeners.has(type)) docListeners.set(type, []);
+    docListeners.get(type).push(fn);
+  },
+  removeEventListener() {},
+  createDocumentFragment() { return makeEl("", "fragment"); },
+};
+
+const storage = new Map();
+const localStorage = {
+  getItem(k) { return storage.has(k) ? storage.get(k) : null; },
+  setItem(k, v) { storage.set(k, String(v)); },
+  removeItem(k) { storage.delete(k); },
+};
+
+const windowObj = {
+  document,
+  localStorage,
+  location: { href: "https://demo.example.com/studio", origin: "https://demo.example.com", hash: "", pathname: "/studio", search: "", reload() {} },
+  history: { replaceState() {}, pushState() {} },
+  navigator: { language: "zh-CN", clipboard: { writeText: async () => {} } },
+  matchMedia: () => ({ matches: false, addEventListener() {}, addListener() {} }),
+  addEventListener() {},
+  removeEventListener() {},
+  setTimeout: (fn) => 0,
+  clearTimeout: () => {},
+  setInterval: () => 0,
+  clearInterval: () => {},
+  requestAnimationFrame: () => 0,
+  fetch: async (url) => {
+    fetchedUrls.push(String(url));
+    if (String(url).includes("/api/studio/unlock")) {
+      return { ok: true, status: 200, json: async () => payload.unlock, text: async () => JSON.stringify(payload.unlock) };
+    }
+    if (String(url).includes("/api/studio/env")) {
+      return { ok: true, status: 200, json: async () => payload.env, text: async () => JSON.stringify(payload.env) };
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true }), text: async () => '{"ok":true}' };
+  },
+};
+windowObj.window = windowObj;
+
+process.on("unhandledRejection", (err) => errors.push("unhandledRejection: " + (err && err.stack || err)));
+process.on("uncaughtException", (err) => errors.push("uncaughtException: " + (err && err.stack || err)));
+
+const ctx = vm.createContext({
+  ...windowObj,
+  console,
+  Promise,
+  JSON,
+  Object,
+  Array,
+  String,
+  Number,
+  Boolean,
+  Math,
+  Date,
+  RegExp,
+  Map,
+  Set,
+  Error,
+  TypeError,
+  ReferenceError,
+  encodeURIComponent,
+  decodeURIComponent,
+  parseInt,
+  parseFloat,
+  isNaN,
+  URL,
+  URLSearchParams,
+});
+
+const src = fs.readFileSync(payload.js_path, "utf8");
+vm.runInContext(src, ctx, { filename: "studio.js" });
+
+(async () => {
+  if (lockPanel.style.display !== "block" || mainContent.style.display !== "none") {
+    throw new Error(`Expected locked initial state, got lock=${lockPanel.style.display}, main=${mainContent.style.display}`);
+  }
+  pwInput.value = payload.password;
+  unlockForm.dispatchEvent({ type: "submit", preventDefault() {} });
+  await new Promise((r) => setTimeout(r, 80));
+
+  if (errors.length) throw new Error(errors.join("\n"));
+  if (lockPanel.style.display !== "none" || mainContent.style.display !== "block") {
+    throw new Error(`Dashboard not shown after unlock without refresh: lock=${lockPanel.style.display}, main=${mainContent.style.display}`);
+  }
+  if (!envSub.textContent.includes("宿主机快照")) {
+    throw new Error(`Expected env status text updated, got: ${envSub.textContent}`);
+  }
+  if (!fetchedUrls.some((u) => u.includes("/api/studio/env"))) {
+    throw new Error(`Expected /api/studio/env to be fetched after unlock, got: ${JSON.stringify(fetchedUrls)}`);
+  }
+  console.log("UNLOCK_NO_REFRESH_OK");
+})().catch((e) => {
+  console.error(e && e.stack || e);
+  process.exit(1);
+});
+"""
+    proc = subprocess.run(
+        [node_exe, "-e", harness],
+        input=json.dumps(
+            {
+                "js_path": str(js_path),
+                "boot": boot_doc,
+                "unlock": unlock_doc,
+                "env": env_doc,
+                "password": studio_pw,
+            }
+        ),
+        text=True,
+        capture_output=True,
+        timeout=15,
+    )
+    assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"
+    assert "UNLOCK_NO_REFRESH_OK" in proc.stdout
