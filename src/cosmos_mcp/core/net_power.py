@@ -207,6 +207,21 @@ def get_effective_system_proxies() -> Dict[str, str]:
                         if k not in combined or not str(combined.get(k) or "").strip():
                             combined[k] = v
                     merged = combined
+    elif not has_actual_proxy and sys.platform == "darwin":
+        mac_fn = getattr(urllib.request, "getproxies_macosx_sysconf", None)
+        if callable(mac_fn):
+            with contextlib.suppress(Exception):
+                mac_p = mac_fn()
+                if isinstance(mac_p, dict) and mac_p:
+                    combined = {str(k).lower(): str(v) for k, v in mac_p.items() if v is not None}
+                    # CPython's getproxies_macosx_sysconf labels SOCKS proxy with `http://`; rewrite to `socks5h://`
+                    raw_socks = str(combined.get("socks") or "").strip()
+                    if raw_socks.lower().startswith("http://"):
+                        combined["socks"] = "socks5h://" + raw_socks[7:]
+                    for k, v in merged.items():
+                        if k not in combined or not str(combined.get(k) or "").strip():
+                            combined[k] = v
+                    merged = combined
     return merged
 
 
@@ -749,11 +764,43 @@ class SOCKS5HTTPConnection(http.client.HTTPConnection):
             raise
 
 
-def _make_tls_client_context() -> ssl.SSLContext:
-    """Create a verification-enabled outbound client SSLContext enforcing TLSv1.2+."""
+_FALLBACK_CA_FILES: Tuple[str, ...] = (
+    "/etc/ssl/cert.pem",
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+)
+
+
+def create_verified_ssl_context() -> ssl.SSLContext:
+    """Create a verification-enabled TLSv1.2+ SSLContext, falling back to certifi/system CA bundle if empty."""
     ctx = ssl.create_default_context()
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ca_count = 0
+    with contextlib.suppress(Exception):
+        ca_count = int((ctx.cert_store_stats() or {}).get("x509_ca", 0))
+    if ca_count <= 0:
+        loaded = False
+        try:
+            import certifi
+
+            ca_path = str(certifi.where() or "").strip()
+            if ca_path and os.path.isfile(ca_path):
+                ctx.load_verify_locations(cafile=ca_path)
+                loaded = True
+        except Exception:
+            pass
+        if not loaded:
+            for cand in _FALLBACK_CA_FILES:
+                if os.path.isfile(cand):
+                    with contextlib.suppress(Exception):
+                        ctx.load_verify_locations(cafile=cand)
+                        break
     return ctx
+
+
+def _make_tls_client_context() -> ssl.SSLContext:
+    """Create a verification-enabled outbound client SSLContext enforcing TLSv1.2+."""
+    return create_verified_ssl_context()
 
 
 class SOCKS5HTTPSConnection(http.client.HTTPSConnection):

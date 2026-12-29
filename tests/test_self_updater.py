@@ -290,7 +290,7 @@ def test_check_for_updates_release_404_fallback_and_proxy_502_fallback(
         assert res_rel["ok"] is True, res_rel
         assert res_rel["channel"] == "release"
         assert res_rel["fallback_to_main"] is False
-        assert res_rel["current_version"] == "1.3.4"
+        assert res_rel["current_version"] == "1.4.0"
         assert res_rel["latest_version"] == "1.2.3"
         assert res_rel["update_available"] is True
         assert res_rel["expected_sha256"] == fake_sha
@@ -665,7 +665,7 @@ def test_live_supervisor_worker_hot_reload_zero_tunnel_drop_and_watchdog_rollbac
                 break
             time.sleep(0.2)
         assert hz_init is not None, "Initial server child failed to start on local port"
-        assert hz_init["version"] == "1.3.4"
+        assert hz_init["version"] == "1.4.0"
 
         pid_initial = int(d_before["server_pid"])
         rev_initial = str(d_before["server_build_rev"])

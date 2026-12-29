@@ -223,14 +223,17 @@ class GatewaySlotRuntime:
     e2e_unhealed_reconnects: int = 0
     last_e2e_heal_mono: float = 0.0
     # Dual-subchannel state for `instant` (`srv_us` primary + `trycloudflare` backup)
+    progress_message: str = ""
     srvus_url: str = ""
     srvus_status: str = "disabled"
     srvus_error: str = ""
+    srvus_progress: str = ""
     trycloudflare_backup: bool = False
     trycloudflare_enabled: bool = False
     trycloudflare_url: str = ""
     trycloudflare_status: str = "disabled"
     trycloudflare_error: str = ""
+    trycloudflare_progress: str = ""
 
     def reset_disabled(self, submode: str = "") -> None:
         self.enabled = False
@@ -256,22 +259,27 @@ class GatewaySlotRuntime:
         self.e2e_consecutive_failures = 0
         self.e2e_unhealed_reconnects = 0
         self.last_e2e_heal_mono = 0.0
+        self.progress_message = ""
         self.srvus_url = ""
         self.srvus_status = "disabled"
         self.srvus_error = ""
+        self.srvus_progress = ""
         self.trycloudflare_enabled = False
         self.trycloudflare_url = ""
         self.trycloudflare_status = "disabled"
         self.trycloudflare_error = ""
+        self.trycloudflare_progress = ""
 
     def build_instant_subchannels_dict(self) -> Dict[str, Dict[str, Any]]:
         srv_u = self.srvus_url if self.enabled else ""
         srv_st = self.srvus_status if self.enabled else "disabled"
         srv_err = self.srvus_error[:500] if (self.enabled and self.srvus_error) else ""
+        srv_prog = self.srvus_progress[:240] if (self.enabled and srv_st in ("downloading", "starting", "connecting") and self.srvus_progress) else ""
         cf_en = bool(self.enabled and self.trycloudflare_enabled)
         cf_u = self.trycloudflare_url if cf_en else ""
         cf_st = self.trycloudflare_status if cf_en else "disabled"
         cf_err = self.trycloudflare_error[:500] if (cf_en and self.trycloudflare_error) else ""
+        cf_prog = self.trycloudflare_progress[:240] if (cf_en and cf_st in ("downloading", "starting", "connecting") and self.trycloudflare_progress) else ""
         return {
             "srv_us": {
                 "label": "系统 OpenSSH 固定地址（srv.us 中继）",
@@ -282,6 +290,7 @@ class GatewaySlotRuntime:
                 "mcp_url": f"{srv_u}/mcp" if srv_u else "",
                 "readonly_mcp_url": f"{srv_u}/mcp/readonly" if srv_u else "",
                 "last_error": srv_err,
+                "progress_message": srv_prog,
             },
             "trycloudflare": {
                 "label": "Cloudflare 临时加密通道（trycloudflare 备用，重启换址）",
@@ -292,6 +301,7 @@ class GatewaySlotRuntime:
                 "mcp_url": f"{cf_u}/mcp" if cf_u else "",
                 "readonly_mcp_url": f"{cf_u}/mcp/readonly" if cf_u else "",
                 "last_error": cf_err,
+                "progress_message": cf_prog,
             },
         }
 
@@ -302,6 +312,8 @@ class GatewaySlotRuntime:
             phase = "disabled"
         elif is_ready:
             phase = "ready"
+        elif self.state in ("downloading", "starting"):
+            phase = self.state
         elif self.consecutive_failures >= 2:
             phase = "reconnecting"
         elif self.state == "error" or self.last_error:
@@ -323,6 +335,11 @@ class GatewaySlotRuntime:
             "pid": self.pid if self.enabled else None,
             "consecutive_failures": int(self.consecutive_failures) if self.enabled else 0,
             "last_error": self.last_error[:500] if (self.enabled and self.last_error) else "",
+            "progress_message": (
+                self.progress_message[:240]
+                if (self.enabled and self.state in ("downloading", "starting", "connecting") and self.progress_message)
+                else ""
+            ),
             "last_disconnect_reason_zh": (
                 self.last_disconnect_reason_zh[:240] if (self.enabled and self.last_disconnect_reason_zh) else ""
             ),
@@ -333,9 +350,19 @@ class GatewaySlotRuntime:
             out["srvus_url"] = self.srvus_url if self.enabled else ""
             out["srvus_status"] = self.srvus_status if self.enabled else "disabled"
             out["srvus_error"] = self.srvus_error[:500] if (self.enabled and self.srvus_error) else ""
+            out["srvus_progress"] = (
+                self.srvus_progress[:240]
+                if (self.enabled and self.srvus_status in ("downloading", "starting", "connecting") and self.srvus_progress)
+                else ""
+            )
             out["trycloudflare_url"] = self.trycloudflare_url if (self.enabled and self.trycloudflare_enabled) else ""
             out["trycloudflare_status"] = self.trycloudflare_status if (self.enabled and self.trycloudflare_enabled) else "disabled"
             out["trycloudflare_error"] = self.trycloudflare_error[:500] if (self.enabled and self.trycloudflare_enabled and self.trycloudflare_error) else ""
+            out["trycloudflare_progress"] = (
+                self.trycloudflare_progress[:240]
+                if (self.enabled and self.trycloudflare_enabled and self.trycloudflare_status in ("downloading", "starting", "connecting") and self.trycloudflare_progress)
+                else ""
+            )
             out["subchannels"] = self.build_instant_subchannels_dict()
         if self.enabled and self.probe_note:
             out["probe_note"] = self.probe_note[:240]
@@ -3437,6 +3464,14 @@ class StandaloneSupervisorLoop:
                     srvus_kwargs["gateway_id"] = "instant"
             except (TypeError, ValueError):
                 pass
+            slot.srvus_status = "starting"
+            slot.srvus_progress = "正在建立 OpenSSH 反向隧道…"
+            slot.srvus_error = ""
+            if not slot.ready:
+                slot.state = "starting"
+                slot.progress_message = "正在建立 OpenSSH 反向隧道…"
+            self._recompute_aggregated_gateway_state()
+            self._write_daemon_status(state_label="running", last_error=self._last_tunnel_error)
             srvus_inst = srvus_cls(**srvus_kwargs)
             start_fn = getattr(srvus_inst, "start", None)
             found_url = str(
@@ -3453,6 +3488,7 @@ class StandaloneSupervisorLoop:
                     slot.trycloudflare_url = ""
                     slot.trycloudflare_status = "disabled"
                     slot.trycloudflare_error = ""
+                    slot.trycloudflare_progress = ""
                 self._replace_srvus_supervisor(srvus_inst)
                 self._active_srvus_key_sig = self._compute_srvus_key_sig()
                 self._last_seen_srvus_key_sig = self._active_srvus_key_sig
@@ -3463,10 +3499,12 @@ class StandaloneSupervisorLoop:
                 self._last_srvus_error = ""
                 slot.srvus_url = found_url
                 slot.srvus_error = ""
+                slot.srvus_progress = ""
                 slot.srvus_status = "ready" if (slot.ready and slot.ready_url == found_url) else "connecting"
                 slot.effective_mode = "srv_us"
                 slot.public_url = found_url
                 slot.last_error = ""
+                slot.progress_message = ""
                 slot.state = "ready" if slot.ready else "connecting"
                 hot_refresh_public_url(
                     self.state_root,
@@ -3487,11 +3525,17 @@ class StandaloneSupervisorLoop:
                 else f"srv.us tunnel error: 在 {SRVUS_START_WAIT_TIMEOUT_SEC:.0f}s 内未获取到 srv.us 固定公网 HTTPS 地址。"
             )
             slot.srvus_error = self._last_srvus_error
+            slot.srvus_progress = ""
             slot.srvus_status = "error"
+            if not slot.ready:
+                slot.progress_message = ""
         except Exception as exc:
             self._last_srvus_error = f"srv.us tunnel error: {exc}"
             slot.srvus_error = self._last_srvus_error
+            slot.srvus_progress = ""
             slot.srvus_status = "error"
+            if not slot.ready:
+                slot.progress_message = ""
             self._log("srv.us persistent SSH tunnel unavailable, falling back if allowed: %s", exc)
 
         if srvus_inst is not None:
@@ -3510,6 +3554,22 @@ class StandaloneSupervisorLoop:
         self._srvus_fixed_active = False
         return False
 
+    def _ensure_cloudflared_with_progress(
+        self,
+        bin_dir: Path,
+        on_progress: Callable[[str, str], None],
+    ) -> Path:
+        try:
+            params = inspect.signature(ensure_cloudflared_binary).parameters
+            accepts_cb = "on_progress" in params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+            )
+        except (TypeError, ValueError):
+            accepts_cb = False
+        if accepts_cb:
+            return ensure_cloudflared_binary(bin_dir, on_progress=on_progress)
+        return ensure_cloudflared_binary(bin_dir)
+
     def _start_or_maintain_quick_cloudflared(
         self,
         slot: GatewaySlotRuntime,
@@ -3525,8 +3585,25 @@ class StandaloneSupervisorLoop:
             if not initial and time.monotonic() < self._cf_quick_retry_not_before:
                 return
             self._stop_cf_quick_supervisor()
+            srvus_primary_live_pre = bool(
+                coexist_with_srvus and self._srvus_fixed_active and slot.srvus_url.startswith("https://")
+            )
+
+            def _on_cf_dl_progress(stage: str, message: str) -> None:
+                eff_st = stage if stage in ("downloading", "starting", "connecting") else "downloading"
+                slot.trycloudflare_status = eff_st
+                slot.trycloudflare_progress = message
+                slot.trycloudflare_error = ""
+                if not srvus_primary_live_pre:
+                    slot.state = eff_st
+                    slot.progress_message = message
+                    slot.last_error = ""
+                self._recompute_aggregated_gateway_state()
+                self._write_daemon_status(state_label="running", last_error=self._last_tunnel_error)
+
             try:
-                cf_bin = ensure_cloudflared_binary(self.state_root / "bin")
+                _on_cf_dl_progress("starting", "正在准备 cloudflared 组件…")
+                cf_bin = self._ensure_cloudflared_with_progress(self.state_root / "bin", _on_cf_dl_progress)
 
                 def _on_cf_url(new_u: str) -> None:
                     if not slot.enabled:
@@ -3535,6 +3612,7 @@ class StandaloneSupervisorLoop:
                     slot.trycloudflare_enabled = True
                     slot.trycloudflare_url = clean_cf
                     slot.trycloudflare_error = ""
+                    slot.trycloudflare_progress = ""
                     slot.trycloudflare_status = "connecting"
                     srvus_primary_live = bool(self._srvus_fixed_active and slot.srvus_url.startswith("https://"))
                     if not srvus_primary_live:
@@ -3545,6 +3623,7 @@ class StandaloneSupervisorLoop:
                             slot.next_reprobe_mono = 0.0
                         slot.public_url = clean_cf
                         slot.last_error = ""
+                        slot.progress_message = ""
                         slot.state = "ready" if slot.ready else "connecting"
                         if not (fallback_from_public_gateway and self._compute_srvus_key_sig()[0] and str(self._read_cfg_doc().get("public_base") or "").strip().lower().endswith(".srv.us")):
                             hot_refresh_public_url(
@@ -3559,6 +3638,7 @@ class StandaloneSupervisorLoop:
                     self._write_daemon_status(state_label="running", last_error=self._last_tunnel_error)
                     self._verify_slot_public_ready_async(slot, clean_cf, tunnel_mode=eff_tm)
 
+                _on_cf_dl_progress("starting", "正在启动 cloudflared 临时隧道…")
                 self._cf_quick_supervisor = _instantiate_cloudflared_supervisor(
                     CloudflaredTunnelSupervisor,
                     cloudflared_bin=cf_bin,
@@ -3579,10 +3659,12 @@ class StandaloneSupervisorLoop:
                 if found_url:
                     slot.trycloudflare_url = found_url
                     slot.trycloudflare_error = ""
+                    slot.trycloudflare_progress = ""
                     slot.trycloudflare_status = "connecting"
                     if not srvus_primary_live:
                         slot.public_url = found_url
                         slot.last_error = ""
+                        slot.progress_message = ""
                         slot.state = "ready" if slot.ready else "connecting"
                         if not (fallback_from_public_gateway and self._compute_srvus_key_sig()[0] and str(self._read_cfg_doc().get("public_base") or "").strip().lower().endswith(".srv.us")):
                             hot_refresh_public_url(
@@ -3605,9 +3687,11 @@ class StandaloneSupervisorLoop:
                     )
                     slot.trycloudflare_status = "error"
                     slot.trycloudflare_error = cf_err_msg
+                    slot.trycloudflare_progress = ""
                     if not srvus_primary_live:
                         slot.state = "error"
                         slot.last_error = cf_err_msg
+                        slot.progress_message = ""
             except Exception as exc:
                 self._cf_quick_retry_not_before = time.monotonic() + 15.0
                 cf_exc_msg = (
@@ -3616,9 +3700,11 @@ class StandaloneSupervisorLoop:
                 )
                 slot.trycloudflare_status = "error"
                 slot.trycloudflare_error = cf_exc_msg
+                slot.trycloudflare_progress = ""
                 if not (coexist_with_srvus and self._srvus_fixed_active and slot.srvus_url.startswith("https://")):
                     slot.state = "error"
                     slot.last_error = cf_exc_msg
+                    slot.progress_message = ""
 
     def _is_mcp_idle_for_switchback(self) -> bool:
         """Return True when local MCP server has zero inflight requests (`inflight == 0`) so smooth switchback is safe."""
@@ -3766,117 +3852,61 @@ class StandaloneSupervisorLoop:
         if not pg_online:
             self._stop_pg_workers_supervisor()
             self._pg_workers_retry_not_before = 0.0
-            quick_sup = self._cf_quick_supervisor
-            quick_alive = False
-            if quick_sup is not None and self._active_cf_quick_sig == "quick_fb":
-                alive_fn = getattr(quick_sup, "is_process_alive", None)
-                quick_alive = bool(alive_fn()) if callable(alive_fn) else (getattr(quick_sup, "pid", None) is not None)
-            cur_quick_u = (
-                slot.trycloudflare_url or slot.public_url or str(getattr(quick_sup, "current_url", "") or "")
-            ).strip().lower()
-            live_quick_fallback = (
-                self._instant_fallback_active
-                and not self._srvus_fixed_active
-                and quick_alive
-                and ".trycloudflare.com" in cur_quick_u
-                and slot.state != "error"
-            )
+            self._instant_fallback_active = False
+            self._srvus_next_auto_recover_mono = 0.0
+
+            want_openssh = instant_policy != "quick_only"
+            want_cf_quick = (instant_policy == "quick_only") or trycf_backup
 
             srvus_ok = False
-            if live_quick_fallback and not trycf_backup:
-                now_m = time.monotonic()
-                if self._srvus_next_auto_recover_mono <= 0.0:
-                    self._srvus_next_auto_recover_mono = now_m + max(1.0, float(self._srvus_auto_recover_interval_sec))
-                should_try_recover = (
-                    user_requested_srvus
-                    or policy_changed
-                    or (now_m >= self._srvus_next_auto_recover_mono and now_m >= self._srvus_retry_not_before)
-                )
-                if should_try_recover:
-                    if user_requested_srvus or policy_changed or self._is_mcp_idle_for_switchback():
-                        self._srvus_next_auto_recover_mono = now_m + max(
-                            1.0, float(self._srvus_auto_recover_interval_sec)
-                        )
-                        srvus_ok = self._start_or_maintain_srvus_tunnel(slot, initial=False)
-                    else:
-                        # Active MCP request in flight (`inflight > 0`): defer switchback until idle
-                        self._srvus_next_auto_recover_mono = now_m + min(
-                            15.0, max(1.0, float(self._srvus_auto_recover_interval_sec))
-                        )
-            else:
+            if want_openssh:
                 srvus_ok = self._start_or_maintain_srvus_tunnel(slot, initial=initial)
+                if srvus_ok:
+                    self._srvus_fixed_active = True
+                    slot.effective_mode = "srv_us"
+                    if slot.srvus_url:
+                        slot.public_url = slot.srvus_url
+                else:
+                    self._srvus_fixed_active = False
+                    slot.srvus_status = "error"
+                    if self._last_srvus_error:
+                        slot.srvus_error = self._last_srvus_error
+                    if not want_cf_quick:
+                        if slot.public_url and not slot.public_url.lower().endswith(".srv.us"):
+                            slot.public_url = ""
+                        slot.ready = False
+                        slot.ready_url = ""
+                        slot.probing_url = ""
+                        slot.state = "error"
+                        slot.last_error = self._last_srvus_error or "srv.us tunnel unavailable"
+            else:
+                self._stop_srvus_supervisor()
+                self._srvus_retry_not_before = 0.0
+                self._srvus_fixed_active = False
+                slot.srvus_status = "disabled"
+                slot.srvus_url = ""
+                slot.srvus_error = ""
 
-            if srvus_ok:
-                # Primary `srv.us` is online: ALWAYS keep `srv.us` as `instant`'s primary URL
-                if slot.srvus_url:
-                    slot.public_url = slot.srvus_url
-                slot.effective_mode = "srv_us"
-                self._srvus_fixed_active = True
-                self._instant_fallback_active = False
-                if trycf_backup:
-                    # Coexist: run backup `trycloudflare` concurrently without killing or overriding `srv.us`
-                    self._start_or_maintain_quick_cloudflared(
-                        slot,
-                        initial=initial,
-                        fallback_from_public_gateway=True,
-                        coexist_with_srvus=True,
-                    )
+            if want_cf_quick:
+                self._start_or_maintain_quick_cloudflared(
+                    slot,
+                    initial=initial,
+                    fallback_from_public_gateway=False,
+                    coexist_with_srvus=bool(want_openssh and srvus_ok),
+                )
+                if want_openssh and srvus_ok:
                     if slot.srvus_url:
                         slot.public_url = slot.srvus_url
                     slot.effective_mode = "srv_us"
                 else:
-                    self._stop_cf_quick_supervisor()
-                    self._cf_quick_retry_not_before = 0.0
-                    slot.trycloudflare_enabled = False
-                    slot.trycloudflare_url = ""
-                    slot.trycloudflare_status = "disabled"
-                    slot.trycloudflare_error = ""
-                return
-
-            if instant_policy == "srv_us_only":
-                self._srvus_fixed_active = False
-                self._instant_fallback_active = False
+                    slot.effective_mode = "cloudflare"
+            else:
                 self._stop_cf_quick_supervisor()
                 self._cf_quick_retry_not_before = 0.0
-                slot.srvus_status = "error"
-                if self._last_srvus_error:
-                    slot.srvus_error = self._last_srvus_error
                 slot.trycloudflare_enabled = False
                 slot.trycloudflare_url = ""
                 slot.trycloudflare_status = "disabled"
                 slot.trycloudflare_error = ""
-                if slot.public_url and not slot.public_url.lower().endswith(".srv.us"):
-                    slot.public_url = ""
-                slot.ready = False
-                slot.ready_url = ""
-                slot.probing_url = ""
-                slot.state = "error"
-                slot.last_error = self._last_srvus_error or "srv.us tunnel unavailable"
-                return
-
-            # `srv.us` unavailable -> auto-start `trycloudflare` backup/fallback while preserving `srv.us` error
-            was_fallback = self._instant_fallback_active
-            self._srvus_fixed_active = False
-            self._instant_fallback_active = True
-            slot.srvus_status = "error"
-            if self._last_srvus_error:
-                slot.srvus_error = self._last_srvus_error
-            if not was_fallback or self._srvus_next_auto_recover_mono <= 0.0:
-                self._srvus_next_auto_recover_mono = time.monotonic() + max(
-                    1.0, float(self._srvus_auto_recover_interval_sec)
-                )
-            slot.effective_mode = "cloudflare"
-            if slot.public_url and "trycloudflare.com" not in slot.public_url.lower():
-                slot.public_url = ""
-                slot.ready = False
-                slot.ready_url = ""
-                slot.probing_url = ""
-            self._start_or_maintain_quick_cloudflared(
-                slot,
-                initial=initial,
-                fallback_from_public_gateway=True,
-                coexist_with_srvus=False,
-            )
             return
 
         # `public_gateway` online
@@ -4103,7 +4133,11 @@ class StandaloneSupervisorLoop:
                 slot.probing_url = ""
                 slot.next_reprobe_mono = 0.0
             slot.public_url = gw_url
-            slot.state = "connecting"
+            slot.state = "starting"
+            slot.progress_message = "正在连接 Cloudflare 固定网关…"
+            slot.last_error = ""
+            self._recompute_aggregated_gateway_state()
+            self._write_daemon_status(state_label="running", last_error=self._last_tunnel_error)
             hot_refresh_public_url(
                 self.state_root,
                 gw_url,
@@ -4227,8 +4261,17 @@ class StandaloneSupervisorLoop:
                 if not initial and time.monotonic() < self._cf_named_retry_not_before:
                     return
                 self._stop_cf_named_supervisor()
+                def _on_named_dl_progress(stage: str, message: str) -> None:
+                    eff_st = stage if stage in ("downloading", "starting", "connecting") else "downloading"
+                    slot.state = eff_st
+                    slot.progress_message = message
+                    slot.last_error = ""
+                    self._recompute_aggregated_gateway_state()
+                    self._write_daemon_status(state_label="running", last_error=self._last_tunnel_error)
+
                 try:
-                    cf_bin = ensure_cloudflared_binary(self.state_root / "bin")
+                    _on_named_dl_progress("starting", "正在准备 cloudflared 组件…")
+                    cf_bin = self._ensure_cloudflared_with_progress(self.state_root / "bin", _on_named_dl_progress)
 
                     def _on_named_url(new_u: str) -> None:
                         if not slot.enabled or slot.submode != "cloudflare_token":
@@ -4240,6 +4283,7 @@ class StandaloneSupervisorLoop:
                             slot.next_reprobe_mono = 0.0
                         slot.public_url = new_u
                         slot.last_error = ""
+                        slot.progress_message = ""
                         slot.state = "ready" if slot.ready else "connecting"
                         hot_refresh_public_url(
                             self.state_root,
@@ -4253,6 +4297,7 @@ class StandaloneSupervisorLoop:
                         self._write_daemon_status(state_label="running", last_error=self._last_tunnel_error)
                         self._verify_slot_public_ready_async(slot, new_u, tunnel_mode="cloudflare_token")
 
+                    _on_named_dl_progress("starting", "正在启动 Cloudflare 域名 Tunnel…")
                     self._cf_named_supervisor = _instantiate_cloudflared_supervisor(
                         CloudflaredTunnelSupervisor,
                         cloudflared_bin=cf_bin,
@@ -4272,6 +4317,7 @@ class StandaloneSupervisorLoop:
                     if found_url:
                         slot.public_url = found_url
                         slot.last_error = ""
+                        slot.progress_message = ""
                         slot.state = "ready" if slot.ready else "connecting"
                         hot_refresh_public_url(
                             self.state_root,
@@ -4287,11 +4333,13 @@ class StandaloneSupervisorLoop:
                         if named_tail_err:
                             slot.state = "error"
                             slot.last_error = f"cloudflare named tunnel error: {named_tail_err}"
+                            slot.progress_message = ""
                 except Exception as exc:
                     self._cf_named_retry_not_before = time.monotonic() + 15.0
                     slot.ready = False
                     slot.state = "error"
                     slot.last_error = f"cloudflare named tunnel error: {exc}"
+                    slot.progress_message = ""
             return
 
         if submode in ("vps_hub", "vps"):
@@ -4485,6 +4533,7 @@ class StandaloneSupervisorLoop:
             return
 
         # `submode == "custom"`
+        slot.effective_mode = "custom"
         slot.last_error = ""
         eff_custom_pub = slot_pub_cfg or cfg_pub_non_temp
         if eff_custom_pub:
@@ -4495,6 +4544,7 @@ class StandaloneSupervisorLoop:
                 slot.probing_url = ""
                 slot.next_reprobe_mono = 0.0
             slot.public_url = eff_custom_pub
+            slot.progress_message = ""
             slot.state = "ready" if slot.ready else "connecting"
             if initial or pub_changed:
                 hot_refresh_public_url(
@@ -4507,6 +4557,11 @@ class StandaloneSupervisorLoop:
                 )
                 if slot.public_url.startswith("https://"):
                     self._verify_slot_public_ready_async(slot, slot.public_url, tunnel_mode="custom")
+        else:
+            slot.ready = False
+            slot.state = "error"
+            slot.last_error = "请先填写外网 HTTPS 访问地址。"
+            slot.progress_message = ""
 
     def _resolve_effective_gateways(self, doc: Dict[str, Any], *, initial: bool) -> Tuple[Dict[str, Dict[str, Any]], str]:
         work_doc = dict(doc)

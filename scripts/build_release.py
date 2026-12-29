@@ -33,6 +33,7 @@ EXCLUDED_DIR_NAMES: frozenset[str] = frozenset(
         ".undo_history",
         ".venv",
         "venv",
+        "node_modules",
         "wheels",
         "python-embed",
         ".benchmarks",
@@ -81,11 +82,6 @@ REQUIRED_STUDIO_STATIC_FILES: Tuple[str, ...] = (
     "src/cosmos_mcp/studio/static/index.html",
     "src/cosmos_mcp/studio/static/studio.css",
     "src/cosmos_mcp/studio/static/studio.js",
-    "src/cosmos_mcp/studio/static/brand-packs.js",
-    "src/cosmos_mcp/studio/static/themes.css",
-    "src/cosmos_mcp/studio/static/tutorials.html",
-    "src/cosmos_mcp/studio/static/tutorials.js",
-    "src/cosmos_mcp/studio/static/security-uninstall.js",
     "src/cosmos_mcp/studio/static/favicon.svg",
     "src/cosmos_mcp/studio/static/brand/webai2pc-icon-v2-dark.svg",
     "src/cosmos_mcp/studio/static/brand/webai2pc-icon-v2-light.svg",
@@ -1645,7 +1641,6 @@ def run_release_checks(
         is_user_facing_ui_catalog = rel_arc in (
             "src/cosmos_mcp/core/tutorials_catalog.py",
             "src/cosmos_mcp/studio/static/index.html",
-            "src/cosmos_mcp/studio/static/tutorials.html",
         )
         if is_public_doc:
             doc_checked_count += 1

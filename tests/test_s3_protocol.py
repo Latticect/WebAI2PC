@@ -140,7 +140,7 @@ def _build_mounted_dispatcher(ws_dir: Path, state_dir: Path, tier: str = "tier3_
 
 
 def test_config_and_contracts_stdlib_source_of_truth(tmp_path: Path) -> None:
-    assert PRODUCT_VERSION == "1.3.4"
+    assert PRODUCT_VERSION == "1.4.0"
     assert SafetyBand.WORKSPACE_EDIT is SafetyBand.WORKSPACE_WRITE
     assert MIXED_TOOL_READONLY_ACTIONS["manage_files"] == ("list",)
     assert MIXED_TOOL_READONLY_ACTIONS["undo_or_trash"] == ("list",)
@@ -218,7 +218,7 @@ def test_config_and_contracts_stdlib_source_of_truth(tmp_path: Path) -> None:
     assert pol.python_path == ""
 
     status0 = pol.to_status_dict(tool_count=12)
-    assert status0["version"] == "1.3.4"
+    assert status0["version"] == "1.4.0"
     assert status0["annotation_mode"] == "strict"
     assert status0["python_path"] == ""
     assert status0["tool_count"] == 12
@@ -785,7 +785,7 @@ def test_optional_tool_params_skill_renderer_and_jsonrpc_lite(tmp_path: Path) ->
     # 3) Skill renderer & server instructions mention `pc_manage_files` and zero ghost tools
     instr = build_server_instructions(dispatcher, policy)
     assert "pc_manage_files" in instr
-    assert "v1.3.4" in instr
+    assert "v1.4.0" in instr
     skill_md = render_skill_markdown(dispatcher, policy)
     assert "`pc_manage_files`" in skill_md
     assert "`pc_undo_or_trash`" not in skill_md

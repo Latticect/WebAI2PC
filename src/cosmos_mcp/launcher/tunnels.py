@@ -59,6 +59,7 @@ from cosmos_mcp.core.crypto_box import (
 from cosmos_mcp.core.fs_tx import atomic_write_json, get_file_lock, safe_trash_file
 from cosmos_mcp.core.net_power import (
     build_proxy_opener,
+    create_verified_ssl_context,
     detect_configured_proxy,
     detect_configured_proxy as _orig_detect_configured_proxy,
     is_fake_ip_address,
@@ -373,8 +374,14 @@ def ensure_cloudflared_binary(
     download_url: str = "",
     opener: Optional[Callable[[urllib.request.Request, float], Any]] = None,
     timeout_sec: float = 60.0,
+    on_progress: Optional[Callable[[str, str], None]] = None,
 ) -> Path:
     """Locate or download `cloudflared` supporting `COSMOS_CLOUDFLARED_BIN` / `COSMOS_CLOUDFLARED_MIRROR` and SHA-256 check."""
+    def _emit(stage: str, message: str) -> None:
+        if callable(on_progress):
+            with contextlib.suppress(Exception):
+                on_progress(stage, message)
+
     env_bin_raw = (os.environ.get("COSMOS_CLOUDFLARED_BIN") or "").strip()
     if env_bin_raw and not download_url:
         env_bin_path = Path(os.path.expandvars(env_bin_raw)).expanduser()
@@ -420,6 +427,20 @@ def ensure_cloudflared_binary(
         with url_opener.open(req, timeout=t_sec) as r:
             return _read_bounded_stream(r, max_bytes, label=req.full_url)
 
+    eff_host = (urlsplit(eff_url).hostname or "").strip().lower()
+    if opener is None:
+        active_px = (
+            detect_configured_proxy("https", target_host=eff_host, verify_alive=True)
+            if detect_configured_proxy is _orig_detect_configured_proxy
+            else detect_configured_proxy("https", target_host=eff_host)
+        )
+        if active_px:
+            _emit("downloading", f"正在通过系统代理 ({active_px}) 下载 {asset}…")
+        else:
+            _emit("downloading", f"正在下载 {asset}…")
+    else:
+        _emit("downloading", f"正在下载 {asset}…")
+
     exp_hex = expected_sha256.strip().lower()
     if not exp_hex and (env_mirror or download_url):
         # For custom mirrors, check `<mirror_asset>.sha256` sidecar first so intranet mirrors work offline
@@ -435,20 +456,7 @@ def ensure_cloudflared_binary(
         except Exception:
             pass
     if not exp_hex:
-        # 1) Try GitHub Releases HTML page (zero 60/hr unauthenticated API rate limit behind shared proxies)
-        html_req = urllib.request.Request(
-            "https://github.com/cloudflare/cloudflared/releases/latest",
-            headers={"User-Agent": "Cosmos-MCP/1.0"},
-        )
-        try:
-            html_txt = _fetch(html_req, 15.0, MAX_CLOUDFLARED_META_BYTES).decode("utf-8", errors="replace")
-            m_html = re.search(rf"{re.escape(asset)}[^a-fA-F0-9\r\n]{{0,48}}([a-fA-F0-9]{{64}})", html_txt)
-            if m_html:
-                exp_hex = m_html.group(1).lower()
-        except Exception:
-            pass
-    if not exp_hex:
-        # 2) Fallback to GitHub Releases JSON API (wrapped so HTTP 403 rate-limit never aborts)
+        # 1) Prioritize GitHub Releases JSON API (`assets[].digest` is immutable and avoids stale hashes in release body)
         meta_req = urllib.request.Request(
             CLOUDFLARED_RELEASES_API,
             headers={"Accept": "application/vnd.github+json", "User-Agent": "Cosmos-MCP/1.0"},
@@ -458,6 +466,44 @@ def ensure_cloudflared_binary(
             rel_doc = json.loads(raw_meta.decode("utf-8", errors="replace"))
             if isinstance(rel_doc, dict):
                 exp_hex = extract_sha256_from_release_metadata(rel_doc, asset)
+                if not download_url and not env_mirror:
+                    assets_list = rel_doc.get("assets")
+                    if isinstance(assets_list, list):
+                        for item in assets_list:
+                            if isinstance(item, dict) and str(item.get("name") or "") == asset:
+                                dl_u = str(item.get("browser_download_url") or "").strip()
+                                if dl_u.startswith("https://"):
+                                    eff_url = _validate_https_download_url(
+                                        dl_u, label="cloudflared asset download_url"
+                                    )
+                                break
+        except Exception:
+            pass
+    if not exp_hex:
+        # 2) Fallback to GitHub Releases HTML + expanded_assets (zero 60/hr unauthenticated API rate limit)
+        html_req = urllib.request.Request(
+            "https://github.com/cloudflare/cloudflared/releases/latest",
+            headers={"User-Agent": "Cosmos-MCP/1.0"},
+        )
+        try:
+            html_txt = _fetch(html_req, 15.0, MAX_CLOUDFLARED_META_BYTES).decode("utf-8", errors="replace")
+            m_tag = re.search(r"/cloudflare/cloudflared/releases/tag/([^\"'/?#\s<]+)", html_txt)
+            if m_tag:
+                exp_assets_req = urllib.request.Request(
+                    f"https://github.com/cloudflare/cloudflared/releases/expanded_assets/{m_tag.group(1)}",
+                    headers={"User-Agent": "Cosmos-MCP/1.0"},
+                )
+                with contextlib.suppress(Exception):
+                    ea_txt = _fetch(exp_assets_req, 15.0, MAX_CLOUDFLARED_META_BYTES).decode("utf-8", errors="replace")
+                    idx_a = ea_txt.find(asset)
+                    if idx_a >= 0:
+                        m_ea = re.search(r"sha256:([a-fA-F0-9]{64})", ea_txt[idx_a : idx_a + 1200])
+                        if m_ea:
+                            exp_hex = m_ea.group(1).lower()
+            if not exp_hex:
+                m_html = re.search(rf"{re.escape(asset)}[^a-fA-F0-9\r\n]{{0,48}}([a-fA-F0-9]{{64}})", html_txt)
+                if m_html:
+                    exp_hex = m_html.group(1).lower()
         except Exception:
             pass
     if not exp_hex:
@@ -480,6 +526,7 @@ def ensure_cloudflared_binary(
     payload = _fetch(bin_req, timeout_sec, MAX_CLOUDFLARED_DOWNLOAD_BYTES)
     if not payload:
         raise ValueError(f"Downloaded empty payload for `{asset}`.")
+    _emit("downloading", f"正在校验 {asset} SHA-256 并解压安装…")
     actual_hex = compute_sha256_bytes(payload)
     if actual_hex != exp_hex:
         raise ValueError(
@@ -2694,7 +2741,7 @@ def probe_public_healthz_end_to_end(
         if opener is not None:
             code, raw = opener(req, timeout_sec)
         else:
-            ctx = ssl.create_default_context()
+            ctx = create_verified_ssl_context()
             https_handler = urllib.request.HTTPSHandler(context=ctx)
             parsed_pb = urlsplit(clean)
             host_low = (parsed_pb.hostname or "").strip().lower()

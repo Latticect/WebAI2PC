@@ -504,7 +504,7 @@ class McpStdioClient:
                 {
                     "protocolVersion": "2024-11-05",
                     "capabilities": {},
-                    "clientInfo": {"name": "cosmos-mcp-hub", "version": "1.3.4"},
+                    "clientInfo": {"name": "cosmos-mcp-hub", "version": "1.4.0"},
                 },
                 timeout=eff_t,
             )

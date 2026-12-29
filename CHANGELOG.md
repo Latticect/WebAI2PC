@@ -2,6 +2,25 @@
 
 本项目遵循语义化版本号（Semantic Versioning）规范。
 
+## [1.4.0] - 2026-12-29
+
+使用 Vue 3 + TypeScript + Vite 全面重构 WebAI2PC Studio 管理后台，按三大类重构连接通道管理并支持独立启停/日志、移除 OpenSSH 自动切换策略、修复 macOS 系统代理短路与 `cloudflared` 下载校验问题，并升级四层可视化连通性诊断。
+
+### 新增与变更（Added & Changed）
+- **Vue 3 + TypeScript + Vite 重构 Studio 后台（`web/studio/` -> `src/cosmos_mcp/studio/static/`）**：替换旧版原生 JS/HTML 静态页面，采用单一清爽浅色主题，移除多主题皮肤包与旧 `/tutorials` HTML 页面（保留 `/tutorials.md` 与 `/llms.txt`）；设置页重组为六大分类并支持跨分类搜索与高级选项折叠。
+- **三大类连接通道与独立控制/日志（`GatewaysPanel.vue`、`channels.ts`、`routes.py`、`daemon.py`）**：
+  - 将通道统一划分为 `1. OpenSSH 穿透`、`2. Cloudflare 穿透`（临时穿透 / 固定网关 / 域名 Tunnel）、`3. 自有服务`（精简为直接填写外网 HTTPS 访问地址，移除内置 VPS/Caddy 部署表单）；
+  - 每类通道均支持独立启动/停止/重启与脱敏日志查看，并移除 OpenSSH 自动回退/切回策略。
+- **工作台与设置逻辑统一及四层连通性诊断（`DashboardView.vue`、`ConnectivityCheckPanel.vue`、`doctor.py`）**：
+  - 新增共享通道解析模块 `web/studio/src/utils/channels.ts`，工作台「Cloudflare 穿透」支持多子通道多地址同时展示；
+  - 「检查连通性」按钮内联至每个地址框「复制地址」前，支持按 `openssh` / `cf_quick` / `cf_workers` / `cf_tunnel` / `cloudflare` / `self_hosted` 精准探测并渲染四层可视化诊断面板（本机回环、代理与依赖、公网 HTTPS、OAuth/MCP 握手）；
+  - 「ChatGPT 受限工作区一键提示词」迁入「设置 → 授权与凭据」。
+- **系统代理、TLS 证书与 `cloudflared` 下载校验修复（`net_power.py`、`tunnels.py`、`daemon.py`）**：
+  - 新增 `create_verified_ssl_context()`（空 CA 仓自动回退 `certifi` / 系统 CA 包），修复 macOS 上 OpenSSH 探测一直显示连接中的问题；
+  - macOS 下 `get_effective_system_proxies()` 在仅配置 `NO_PROXY` 时回退读取 `getproxies_macosx_sysconf()`，避免系统代理被短路；
+  - `ensure_cloudflared_binary()` 优先采用 GitHub Releases API `assets[].digest` 并锁定同版本下载地址，修复旧正文哈希导致的 SHA-256 校验失败，并新增 `downloading` / `starting` 实时进度上报贯穿守护进程与前端。
+- **测试补齐（`tests/test_gateway_debug_consolidate.py`、`tests/test_s3_protocol.py`、`tests/test_self_updater.py`）**：补充 TLS 上下文校验、macOS 系统代理回退、`cloudflared` API 摘要校验与进度回调、`downloading`/`starting` 状态透传、共存子通道探测与自有服务外网地址直填测试，并更新 `1.4.0` 版本断言。
+
 ## [1.3.4] - 2026-12-28
 
 修复命令安全护栏引号拼接折叠的 ReDoS 风险、Docker 绑定挂载/跨挂载点原子落盘的 `EXDEV` 回退机制、工具注解环境变量被旧配置覆写的问题，并补齐宿主机环境变量启动自动加载/定时刷新与 Studio 自定义环境变量管理界面。

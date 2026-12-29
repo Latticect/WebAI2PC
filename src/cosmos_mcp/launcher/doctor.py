@@ -605,10 +605,142 @@ def _discover_gateway_slots_for_probe(
     return slots_out
 
 
+def _discover_channel_slots_for_probe(
+    state_root: Path,
+    prefix: str,
+    cfg_doc: Dict[str, Any],
+    d_doc: Dict[str, Any],
+    *,
+    endpoint_secret: str = "",
+) -> List[Dict[str, Any]]:
+    """Build per-channel probe slots (`openssh`, `cf_quick`, `cf_workers`, `cf_tunnel`, `self_hosted`)."""
+    base_slots = {
+        s["gateway_id"]: s
+        for s in _discover_gateway_slots_for_probe(
+            state_root,
+            prefix,
+            cfg_doc,
+            d_doc,
+            endpoint_secret=endpoint_secret,
+        )
+    }
+    raw_cfg_gws = cfg_doc.get("gateways") if isinstance(cfg_doc.get("gateways"), dict) else {}
+    d_running = bool(d_doc and str(d_doc.get("status") or "") not in ("", "stopped"))
+    raw_d_gws = d_doc.get("gateways") if (d_running and isinstance(d_doc.get("gateways"), dict)) else {}
+
+    inst_base = base_slots["instant"]
+    c_inst = raw_cfg_gws.get("instant") if isinstance(raw_cfg_gws.get("instant"), dict) else {}
+    d_inst = raw_d_gws.get("instant") if isinstance(raw_d_gws.get("instant"), dict) else {}
+    d_subch = d_inst.get("subchannels") if isinstance(d_inst.get("subchannels"), dict) else {}
+    d_srv = d_subch.get("srv_us") if isinstance(d_subch.get("srv_us"), dict) else {}
+    d_cf = d_subch.get("trycloudflare") if isinstance(d_subch.get("trycloudflare"), dict) else {}
+
+    inst_enabled = bool(inst_base["enabled"])
+    inst_pol = str(
+        c_inst.get("instant_policy")
+        or cfg_doc.get("instant_policy")
+        or d_inst.get("instant_policy")
+        or ("quick_only" if inst_base["submode"] == "cloudflare" else "srv_us_only")
+    ).strip().lower()
+    trycf_backup = bool(
+        c_inst.get("trycloudflare_backup")
+        if "trycloudflare_backup" in c_inst
+        else cfg_doc.get("instant_trycloudflare_backup", d_inst.get("trycloudflare_backup", False))
+    )
+
+    openssh_enabled = bool(inst_enabled and inst_pol != "quick_only")
+    raw_srv_u = str(
+        d_srv.get("public_url")
+        or d_inst.get("srvus_url")
+        or (inst_base["public_base"] if ".srv.us" in inst_base["origin"].lower() else "")
+        or ""
+    ).strip()
+    srv_origin, srv_base, srv_mcp, srv_pfx = _resolve_gateway_target_urls(raw_srv_u, endpoint_secret=endpoint_secret)
+    openssh_slot: Dict[str, Any] = {
+        "gateway_id": "openssh",
+        "label_zh": "OpenSSH 穿透",
+        "label_en": "OpenSSH Tunnel",
+        "enabled": openssh_enabled,
+        "submode": "public_gateway",
+        "origin": srv_origin,
+        "public_base": srv_base,
+        "mcp_url": srv_mcp,
+        "path_prefix": srv_pfx,
+        "custom_domain": "",
+        "daemon_last_error": str(d_srv.get("last_error") or d_inst.get("srvus_error") or "").strip(),
+    }
+
+    cf_quick_enabled = bool(
+        inst_enabled
+        and (
+            inst_pol == "quick_only"
+            or trycf_backup
+            or bool(d_cf.get("enabled"))
+            or ".trycloudflare.com" in str(d_cf.get("public_url") or d_inst.get("trycloudflare_url") or "").lower()
+        )
+    )
+    raw_cf_u = str(
+        d_cf.get("public_url")
+        or d_inst.get("trycloudflare_url")
+        or (inst_base["public_base"] if ".trycloudflare.com" in inst_base["origin"].lower() else "")
+        or ""
+    ).strip()
+    cf_origin, cf_base, cf_mcp, cf_pfx = _resolve_gateway_target_urls(raw_cf_u, endpoint_secret=endpoint_secret)
+    cf_quick_slot: Dict[str, Any] = {
+        "gateway_id": "cf_quick",
+        "label_zh": "Cloudflare 临时穿透",
+        "label_en": "Cloudflare Quick Tunnel",
+        "enabled": cf_quick_enabled,
+        "submode": "cloudflare",
+        "origin": cf_origin,
+        "public_base": cf_base,
+        "mcp_url": cf_mcp,
+        "path_prefix": cf_pfx,
+        "custom_domain": "",
+        "daemon_last_error": str(d_cf.get("last_error") or d_inst.get("trycloudflare_error") or "").strip(),
+    }
+
+    wd_base = base_slots["workers_dev"]
+    cf_workers_slot: Dict[str, Any] = {
+        **wd_base,
+        "gateway_id": "cf_workers",
+        "label_zh": "Cloudflare 固定网关",
+        "label_en": "Cloudflare Workers",
+    }
+
+    sh_base = base_slots["self_hosted"]
+    sh_is_tunnel = sh_base["submode"] == "cloudflare_token"
+    cf_tunnel_slot: Dict[str, Any] = {
+        **sh_base,
+        "gateway_id": "cf_tunnel",
+        "label_zh": "Cloudflare 域名 Tunnel",
+        "label_en": "Cloudflare Named Tunnel",
+        "enabled": bool(sh_base["enabled"] and sh_is_tunnel),
+        "origin": sh_base["origin"] if sh_is_tunnel else "",
+        "public_base": sh_base["public_base"] if sh_is_tunnel else "",
+        "mcp_url": sh_base["mcp_url"] if sh_is_tunnel else "",
+        "daemon_last_error": sh_base["daemon_last_error"] if sh_is_tunnel else "",
+    }
+    self_hosted_slot: Dict[str, Any] = {
+        **sh_base,
+        "gateway_id": "self_hosted",
+        "label_zh": "自有服务",
+        "label_en": "Self-Hosted",
+        "enabled": bool(sh_base["enabled"] and not sh_is_tunnel),
+        "origin": sh_base["origin"] if not sh_is_tunnel else "",
+        "public_base": sh_base["public_base"] if not sh_is_tunnel else "",
+        "mcp_url": sh_base["mcp_url"] if not sh_is_tunnel else "",
+        "daemon_last_error": sh_base["daemon_last_error"] if not sh_is_tunnel else "",
+    }
+    return [openssh_slot, cf_quick_slot, cf_workers_slot, cf_tunnel_slot, self_hosted_slot]
+
+
 def _build_ssl_context(custom_ctx: Optional[ssl.SSLContext] = None) -> ssl.SSLContext:
     if custom_ctx is not None:
         return custom_ctx
-    ctx = ssl.create_default_context()
+    from cosmos_mcp.core.net_power import create_verified_ssl_context
+
+    ctx = create_verified_ssl_context()
     env_cafile = (os.environ.get("SSL_CERT_FILE") or "").strip()
     if env_cafile and Path(env_cafile).is_file():
         with contextlib.suppress(Exception):
@@ -1186,7 +1318,28 @@ def run_connectivity_check(
         d_doc,
         endpoint_secret=ep_secret,
     )
-    target_slots = [s for s in all_slots if not req_gw_id or s["gateway_id"] == req_gw_id]
+    ch_slots = _discover_channel_slots_for_probe(
+        st_root,
+        eff_p,
+        cfg_doc,
+        d_doc,
+        endpoint_secret=ep_secret,
+    )
+    ch_map = {s["gateway_id"]: s for s in ch_slots}
+    if req_gw_id in ("openssh", "cf_quick", "cf_workers", "cf_tunnel"):
+        target_slots = [ch_map[req_gw_id]]
+    elif req_gw_id == "cloudflare":
+        cf_all = [ch_map["cf_quick"], ch_map["cf_workers"], ch_map["cf_tunnel"]]
+        cf_enabled = [s for s in cf_all if s["enabled"]]
+        target_slots = cf_enabled if cf_enabled else cf_all
+    elif not req_gw_id:
+        target_slots = list(all_slots)
+        inst_origin = next((s["origin"] for s in all_slots if s["gateway_id"] == "instant"), "")
+        cf_q = ch_map["cf_quick"]
+        if cf_q["enabled"] and cf_q["origin"] and cf_q["origin"] != inst_origin:
+            target_slots.append(cf_q)
+    else:
+        target_slots = [s for s in all_slots if s["gateway_id"] == req_gw_id]
 
     dep_status = "ok"
     dep_err_code = ""
@@ -1203,13 +1356,13 @@ def run_connectivity_check(
             if not sl["enabled"]:
                 continue
             sm = sl["submode"]
-            if sl["gateway_id"] == "self_hosted" and sm == "cloudflare_token" and not cf_ok:
+            if (sl["gateway_id"] == "cf_tunnel" or (sl["gateway_id"] == "self_hosted" and sm == "cloudflare_token")) and not cf_ok:
                 dep_status = "error"
                 dep_err_code = "cloudflared_missing"
                 dep_msg_zh = "当前启用了 Cloudflare Tunnel 令牌通道，但未检测到 cloudflared 客户端组件"
                 dep_msg_en = "Cloudflare Named Tunnel is enabled, but the cloudflared binary was not found."
                 break
-            if sl["gateway_id"] == "self_hosted" and sm == "vps" and not ssh_ok:
+            if (sl["gateway_id"] == "openssh" or (sl["gateway_id"] == "self_hosted" and sm == "vps")) and not ssh_ok:
                 dep_status = "error"
                 dep_err_code = "ssh_missing"
                 dep_msg_zh = "当前启用了 SSH 反向隧道模式，但系统未找到 ssh 客户端"

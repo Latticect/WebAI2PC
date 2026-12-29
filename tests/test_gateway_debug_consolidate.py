@@ -218,8 +218,8 @@ def test_instant_dual_subchannels_coexist_and_auto_fallback_switchback(
     finally:
         _close_sup(sup_coex)
 
-    # 2) Default instant_trycloudflare_backup=False: when srv.us fails, auto-fallback to trycloudflare,
-    #    defer switchback while inflight > 0, and smoothly recover srv.us when inflight == 0
+    # 2) No auto-fallback policy: when srv.us fails and trycloudflare_backup=False,
+    #    trycloudflare MUST NOT be auto-started; explicit trycloudflare_backup=True starts it independently.
     srvus_state["count"] = 0
     srvus_state["succeed"] = False
     cf_state["count"] = 0
@@ -232,29 +232,33 @@ def test_instant_dual_subchannels_coexist_and_auto_fallback_switchback(
         }
         sup_fb._sync_instant_slot(doc_fb["gateways"]["instant"], doc_fb, initial=True)
         assert srvus_state["count"] == 1
-        assert cf_state["count"] == 1
-        assert sup_fb._instant_fallback_active is True
+        assert cf_state["count"] == 0
+        assert sup_fb._instant_fallback_active is False
         assert sup_fb._gateway_slots["instant"].srvus_status == "error"
         assert "ssh handshake refused by remote" in sup_fb._gateway_slots["instant"].srvus_error
-        assert ".trycloudflare.com" in sup_fb._gateway_slots["instant"].public_url
+        assert sup_fb._gateway_slots["instant"].to_status_dict()["subchannels"]["trycloudflare"]["status"] == "disabled"
 
-        # srv.us healthy again, but inflight == 1 -> defer switchback
+        # srv.us healthy again -> recovers cleanly without ever starting trycloudflare
         srvus_state["succeed"] = True
         fake_now[0] += 130.0
-        inflight_state["inflight"] = 1
-        sup_fb._sync_instant_slot(doc_fb["gateways"]["instant"], doc_fb, initial=False)
-        assert srvus_state["count"] == 1
-        assert sup_fb._instant_fallback_active is True
-
-        # inflight == 0 -> smoothly recovers srv.us and stops auto-fallback trycloudflare
-        fake_now[0] += 20.0
-        inflight_state["inflight"] = 0
         sup_fb._sync_instant_slot(doc_fb["gateways"]["instant"], doc_fb, initial=False)
         assert srvus_state["count"] == 2
+        assert cf_state["count"] == 0
         assert sup_fb._instant_fallback_active is False
         assert sup_fb._srvus_fixed_active is True
         assert sup_fb._gateway_slots["instant"].public_url == "https://primary987654.srv.us"
-        assert sup_fb._gateway_slots["instant"].to_status_dict()["subchannels"]["trycloudflare"]["enabled"] is False
+
+        # Explicit trycloudflare_backup=True while srv.us fails -> trycloudflare starts independently
+        srvus_state["succeed"] = False
+        sup_fb._stop_srvus_supervisor()
+        doc_ind = {
+            "instant_trycloudflare_backup": True,
+            "gateways": {"instant": {"enabled": True, "submode": "public_gateway", "trycloudflare_backup": True}},
+        }
+        sup_fb._sync_instant_slot(doc_ind["gateways"]["instant"], doc_ind, initial=False)
+        assert cf_state["count"] == 1
+        assert sup_fb._instant_fallback_active is False
+        assert ".trycloudflare.com" in sup_fb._gateway_slots["instant"].trycloudflare_url
     finally:
         _close_sup(sup_fb)
 
@@ -405,6 +409,7 @@ def test_studio_dual_subchannels_endpoint_secret_debug_and_actions(tmp_path: Pat
 
     r_dbg = client.get("/api/studio/gateway-debug")
     assert r_dbg.status_code == 200
+    assert "services" in r_dbg.json()
     dbg = r_dbg.json()
     assert dbg["ok"] is True
     assert dbg["endpoint_secret_enabled"] is True
@@ -519,3 +524,308 @@ def test_c_token_mcp_path_disabled_by_default_stealth_404(tmp_path: Path) -> Non
                 headers={"Host": "perm-test.srv.us", "Accept": "application/json, text/event-stream"},
             )
             assert resp.status_code == 404, path
+
+
+def test_create_verified_ssl_context_loads_ca_and_enforces_tls12() -> None:
+    import ssl
+    from cosmos_mcp.core.net_power import create_verified_ssl_context
+
+    ctx = create_verified_ssl_context()
+    assert ctx.verify_mode == ssl.CERT_REQUIRED
+    assert ctx.check_hostname is True
+    assert ctx.minimum_version == ssl.TLSVersion.TLSv1_2
+    assert int((ctx.cert_store_stats() or {}).get("x509_ca", 0)) > 0
+
+
+def test_macos_system_proxy_fallback_when_no_proxy_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+    import urllib.request
+    from cosmos_mcp.core import net_power
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(
+        urllib.request,
+        "getproxies",
+        lambda: {"no": "localhost,127.0.0.1,::1"},
+    )
+    monkeypatch.setattr(
+        urllib.request,
+        "getproxies_macosx_sysconf",
+        lambda: {
+            "http": "http://127.0.0.1:7890",
+            "https": "http://127.0.0.1:7890",
+            "socks": "http://127.0.0.1:7890",
+        },
+        raising=False,
+    )
+    proxies = net_power.get_effective_system_proxies()
+    assert proxies["https"] == "http://127.0.0.1:7890"
+    assert proxies["socks"] == "socks5h://127.0.0.1:7890"
+    assert proxies["no"] == "localhost,127.0.0.1,::1"
+
+
+def test_ensure_cloudflared_prefers_api_digest_and_reports_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hashlib
+    import io
+    import json as _json
+    import tarfile
+    from cosmos_mcp.launcher import tunnels
+
+    monkeypatch.delenv("COSMOS_CLOUDFLARED_BIN", raising=False)
+    monkeypatch.delenv("COSMOS_CLOUDFLARED_MIRROR", raising=False)
+    monkeypatch.setattr(tunnels, "cloudflared_asset_name", lambda: "cloudflared-darwin-arm64.tgz")
+    monkeypatch.setattr(tunnels.shutil, "which", lambda _n: None)
+
+    buf = io.BytesIO()
+    exe_name = "cloudflared.exe" if tunnels.sys.platform == "win32" else "cloudflared"
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        data = b"#!/bin/sh\necho ok\n" * 120
+        info = tarfile.TarInfo(name=exe_name)
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+    tgz_bytes = buf.getvalue()
+    real_sha = hashlib.sha256(tgz_bytes).hexdigest()
+    pinned_url = "https://github.com/cloudflare/cloudflared/releases/download/2099.1.1/cloudflared-darwin-arm64.tgz"
+
+    api_payload = _json.dumps(
+        {
+            "tag_name": "2099.1.1",
+            "body": "cloudflared-darwin-arm64.tgz: " + ("0" * 64),
+            "assets": [
+                {
+                    "name": "cloudflared-darwin-arm64.tgz",
+                    "digest": f"sha256:{real_sha}",
+                    "browser_download_url": pinned_url,
+                }
+            ],
+        }
+    ).encode("utf-8")
+
+    requested_urls: list[str] = []
+
+    def _fake_opener(req: object, _t: float) -> io.BytesIO:
+        u = str(getattr(req, "full_url", ""))
+        requested_urls.append(u)
+        if u == tunnels.CLOUDFLARED_RELEASES_API:
+            return io.BytesIO(api_payload)
+        if u == pinned_url:
+            return io.BytesIO(tgz_bytes)
+        raise AssertionError(f"Unexpected URL requested: {u}")
+
+    events: list[tuple[str, str]] = []
+    out = tunnels.ensure_cloudflared_binary(
+        tmp_path / "bin",
+        opener=_fake_opener,
+        on_progress=lambda st, msg: events.append((st, msg)),
+    )
+    assert out.is_file()
+    assert requested_urls[0] == tunnels.CLOUDFLARED_RELEASES_API
+    assert requested_urls[1] == pinned_url
+    assert any(st == "downloading" for st, _ in events)
+
+
+def test_studio_gateways_snapshot_exposes_downloading_and_starting(tmp_path: Path) -> None:
+    from cosmos_mcp.core.config import LiveRuntimePolicy
+    from cosmos_mcp.studio import routes as studio_routes
+
+    st_dir = tmp_path / "state"
+    ws_dir = tmp_path / "ws"
+    (st_dir / "config").mkdir(parents=True)
+    (st_dir / "state").mkdir(parents=True)
+    ws_dir.mkdir(parents=True)
+    (st_dir / "config" / "service.json").write_text(
+        json.dumps(
+            {
+                "port": 18999,
+                "studio_gateways": {
+                    "instant": {
+                        "enabled": True,
+                        "submode": "cloudflare",
+                        "instant_policy": "quick_only",
+                    },
+                    "workers_dev": {"enabled": True, "submode": "workers_dev", "public_url": "https://demo.workers.dev"},
+                    "self_hosted": {"enabled": False, "submode": "vps_hub"},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (st_dir / "state" / "daemon_status.json").write_text(
+        json.dumps(
+            {
+                "status": "running",
+                "gateways": {
+                    "instant": {
+                        "enabled": True,
+                        "submode": "cloudflare",
+                        "state": "downloading",
+                        "phase": "downloading",
+                        "tunnel_ready": False,
+                        "progress_message": "正在通过系统代理下载 cloudflared…",
+                        "subchannels": {
+                            "srv_us": {"enabled": False, "status": "disabled"},
+                            "trycloudflare": {
+                                "enabled": True,
+                                "status": "downloading",
+                                "progress_message": "正在通过系统代理下载 cloudflared…",
+                            },
+                        },
+                    },
+                    "workers_dev": {
+                        "enabled": True,
+                        "submode": "workers_dev",
+                        "state": "starting",
+                        "phase": "starting",
+                        "tunnel_ready": False,
+                        "progress_message": "正在连接 Cloudflare 固定网关…",
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    policy = LiveRuntimePolicy(
+        state_root=st_dir, workspace_roots=[ws_dir], cfg_path=st_dir / "config" / "service.json"
+    )
+    extra_cfg = {
+        "studio_gateways": {
+            "instant": {
+                "enabled": True,
+                "submode": "cloudflare",
+                "instant_policy": "quick_only",
+            },
+            "workers_dev": {"enabled": True, "submode": "workers_dev", "public_url": "https://demo.workers.dev"},
+            "self_hosted": {"enabled": False, "submode": "vps_hub"},
+        },
+    }
+    d_doc = json.loads((st_dir / "state" / "daemon_status.json").read_text(encoding="utf-8"))
+    view = studio_routes._resolve_studio_gateways_view(
+        policy=policy, extra_cfg=extra_cfg, d_doc=d_doc, raw_live_pub=""
+    )
+    inst = view["gateways"]["instant"]
+    assert inst["status"] == "downloading"
+    assert inst["status_label_zh"] == "下载程序中"
+    assert "cloudflared" in inst["progress_message"]
+    assert inst["subchannels"]["trycloudflare"]["status"] == "downloading"
+    assert "cloudflared" in inst["subchannels"]["trycloudflare"]["progress_message"]
+
+    wd = view["gateways"]["workers_dev"]
+    assert wd["status"] == "starting"
+    assert wd["status_label_zh"] == "启动中"
+    assert "固定网关" in wd["progress_message"]
+
+
+def test_discover_channel_slots_separates_coexisting_openssh_and_cf_quick(tmp_path: Path) -> None:
+    from cosmos_mcp.launcher import doctor
+
+    cfg_doc = {
+        "gateways": {
+            "instant": {
+                "enabled": True,
+                "submode": "public_gateway",
+                "instant_policy": "srv_us_only",
+                "trycloudflare_backup": True,
+            },
+            "workers_dev": {"enabled": False, "submode": "workers_dev"},
+            "self_hosted": {"enabled": True, "submode": "custom", "public_url": "https://my.example.com"},
+        }
+    }
+    d_doc = {
+        "status": "running",
+        "gateways": {
+            "instant": {
+                "enabled": True,
+                "public_url": "https://primary.srv.us",
+                "subchannels": {
+                    "srv_us": {"enabled": True, "status": "ready", "public_url": "https://primary.srv.us"},
+                    "trycloudflare": {
+                        "enabled": True,
+                        "status": "ready",
+                        "public_url": "https://backup.trycloudflare.com",
+                    },
+                },
+            },
+            "workers_dev": {"enabled": False, "submode": "workers_dev"},
+            "self_hosted": {
+                "enabled": True,
+                "submode": "custom",
+                "public_url": "https://my.example.com",
+            },
+        },
+    }
+    slots = {
+        s["gateway_id"]: s
+        for s in doctor._discover_channel_slots_for_probe(tmp_path, "pc", cfg_doc, d_doc)
+    }
+    assert slots["openssh"]["enabled"] is True
+    assert slots["openssh"]["origin"] == "https://primary.srv.us"
+    assert slots["cf_quick"]["enabled"] is True
+    assert slots["cf_quick"]["origin"] == "https://backup.trycloudflare.com"
+    assert slots["cf_workers"]["enabled"] is False
+    assert slots["cf_tunnel"]["enabled"] is False
+    assert slots["self_hosted"]["enabled"] is True
+    assert slots["self_hosted"]["origin"] == "https://my.example.com"
+
+
+def test_self_hosted_channel_control_saves_direct_external_url(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cosmos_mcp.launcher.app import create_standalone_app
+    from starlette.testclient import TestClient
+
+    monkeypatch.setenv("COSMOS_DISABLE_HOST_ENV_PROBE", "1")
+    st_dir = tmp_path / "state"
+    ws_dir = tmp_path / "ws"
+    ws_dir.mkdir(parents=True)
+    port = 18955
+    origin = f"http://127.0.0.1:{port}"
+    app = create_standalone_app(
+        state_dir=str(st_dir),
+        workspace=str(ws_dir),
+        tier="L3",
+        prefix="pc",
+        tunnel_mode="local",
+        port=port,
+    )
+    with TestClient(app, base_url=origin, client=("127.0.0.1", 53112)) as client:
+        st0 = client.get("/api/studio/state").json()
+        csrf = st0["csrf_token"]
+        r_bad = client.post(
+            "/api/studio/connection",
+            json={"action": "channel_control", "channel": "self_hosted", "op": "start", "public_url": "", "csrf": csrf},
+            headers={"Origin": origin},
+        )
+        assert r_bad.status_code == 400
+        r_ok = client.post(
+            "/api/studio/connection",
+            json={
+                "action": "channel_control",
+                "channel": "self_hosted",
+                "op": "start",
+                "public_url": "my-host.example.com",
+                "csrf": csrf,
+            },
+            headers={"Origin": origin},
+        )
+        assert r_ok.status_code == 200
+        body = r_ok.json()
+        sh = body["gateways"]["self_hosted"]
+        assert sh["enabled"] is True
+        assert sh["submode"] == "custom"
+        assert sh["configured_url"] == "https://my-host.example.com"
+
+        for target in ("openssh", "cf_quick", "cf_workers", "cf_tunnel", "cloudflare"):
+            r_cc = client.post(
+                "/api/studio/connectivity-check",
+                json={"gateway_id": target, "csrf": csrf},
+                headers={"Origin": origin},
+            )
+            assert r_cc.status_code == 200, (target, r_cc.text)
+        r_cc_bad = client.post(
+            "/api/studio/connectivity-check",
+            json={"gateway_id": "invalid_channel", "csrf": csrf},
+            headers={"Origin": origin},
+        )
+        assert r_cc_bad.status_code == 400

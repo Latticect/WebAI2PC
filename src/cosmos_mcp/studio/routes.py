@@ -1142,6 +1142,9 @@ def _resolve_studio_gateways_view(
 
         consec_f = 0
         slot_err = ""
+        slot_progress = ""
+        d_phase = ""
+        d_state = ""
         public_https_ready = False
         observed_state = "unknown"
 
@@ -1155,7 +1158,9 @@ def _resolve_studio_gateways_view(
                 consec_f = int(slot_d.get("consecutive_failures") or 0)
                 raw_le = str(slot_d.get("last_error") or "").strip()
                 raw_disc = str(slot_d.get("last_disconnect_reason_zh") or "").strip()
+                slot_progress = str(slot_d.get("progress_message") or "").strip()
                 d_phase = str(slot_d.get("phase") or "").strip().lower()
+                d_state = str(slot_d.get("state") or "").strip().lower()
                 d_tready = slot_d.get("tunnel_ready")
                 has_slot_obs = bool(
                     d_tready is not None
@@ -1170,10 +1175,10 @@ def _resolve_studio_gateways_view(
                     if slot_d.get("enabled") is False or d_phase == "disabled":
                         public_https_ready = False
                         slot_err = raw_le or raw_disc
-                    elif d_tready is True and d_phase not in ("reconnecting", "error", "starting", "probing") and bool(cand_url):
+                    elif d_tready is True and d_phase not in ("reconnecting", "error", "starting", "downloading", "probing") and bool(cand_url):
                         public_https_ready = True
                         slot_err = ""
-                    elif d_tready is False or d_phase in ("reconnecting", "error", "starting", "probing") or not cand_url:
+                    elif d_tready is False or d_phase in ("reconnecting", "error", "starting", "downloading", "probing") or not cand_url:
                         public_https_ready = False
                         slot_err = raw_le or raw_disc
                     else:
@@ -1189,6 +1194,14 @@ def _resolve_studio_gateways_view(
                 status = "ready"
                 status_label_zh = "已连通"
                 observed_state = "ready"
+            elif d_phase == "downloading" or d_state == "downloading":
+                status = "downloading"
+                status_label_zh = "下载程序中"
+                observed_state = "downloading"
+            elif d_phase == "starting" or d_state == "starting":
+                status = "starting"
+                status_label_zh = "启动中"
+                observed_state = "starting"
             elif slot_err:
                 status = "error"
                 status_label_zh = "异常"
@@ -1235,7 +1248,7 @@ def _resolve_studio_gateways_view(
             ).strip().lower()
             if not enabled:
                 srv_st = "disabled"
-            elif srv_st_raw in ("ready", "connecting", "error", "disabled", "unknown"):
+            elif srv_st_raw in ("ready", "downloading", "starting", "connecting", "error", "disabled", "unknown"):
                 srv_st = srv_st_raw
             elif status == "unknown":
                 srv_st = "unknown"
@@ -1252,6 +1265,11 @@ def _resolve_studio_gateways_view(
                 d_srv.get("last_error")
                 or ((slot_d or {}).get("srvus_error") if isinstance(slot_d, dict) else "")
                 or (slot_err if srv_st == "error" else "")
+            ).strip()
+            srv_prog = str(
+                d_srv.get("progress_message")
+                or ((slot_d or {}).get("srvus_progress") if isinstance(slot_d, dict) else "")
+                or ""
             ).strip()
 
             cf_en_raw = d_cf.get("enabled")
@@ -1270,7 +1288,7 @@ def _resolve_studio_gateways_view(
             ).strip().lower()
             if not cf_enabled:
                 cf_st = "disabled"
-            elif cf_st_raw in ("ready", "connecting", "error", "disabled", "unknown"):
+            elif cf_st_raw in ("ready", "downloading", "starting", "connecting", "error", "disabled", "unknown"):
                 cf_st = cf_st_raw
             elif status == "unknown":
                 cf_st = "unknown"
@@ -1284,6 +1302,11 @@ def _resolve_studio_gateways_view(
             cf_err = str(
                 d_cf.get("last_error")
                 or ((slot_d or {}).get("trycloudflare_error") if isinstance(slot_d, dict) else "")
+                or ""
+            ).strip()
+            cf_prog = str(
+                d_cf.get("progress_message")
+                or ((slot_d or {}).get("trycloudflare_progress") if isinstance(slot_d, dict) else "")
                 or ""
             ).strip()
 
@@ -1317,6 +1340,7 @@ def _resolve_studio_gateways_view(
                     "mcp_url": f"{srv_disp_u}/mcp" if srv_disp_u else "",
                     "readonly_mcp_url": f"{srv_disp_u}/mcp/readonly" if srv_disp_u else "",
                     "last_error": srv_err if enabled else "",
+                    "progress_message": srv_prog if (enabled and srv_st in ("downloading", "starting", "connecting")) else "",
                 },
                 "trycloudflare": {
                     "label": "Cloudflare 临时加密通道（trycloudflare 备用，重启换址）",
@@ -1327,6 +1351,7 @@ def _resolve_studio_gateways_view(
                     "mcp_url": f"{cf_disp_u}/mcp" if cf_disp_u else "",
                     "readonly_mcp_url": f"{cf_disp_u}/mcp/readonly" if cf_disp_u else "",
                     "last_error": cf_err if cf_enabled else "",
+                    "progress_message": cf_prog if (cf_enabled and cf_st in ("downloading", "starting", "connecting")) else "",
                 },
             }
 
@@ -1406,6 +1431,7 @@ def _resolve_studio_gateways_view(
             "public_gateway_online": pub_gw_online if gid == "instant" else False,
             "consecutive_failures": consec_f,
             "last_error": slot_err,
+            "progress_message": slot_progress if (enabled and status in ("downloading", "starting", "connecting")) else "",
         }
         if gid == "instant":
             gw_entry["instant_policy"] = instant_policy
@@ -4372,8 +4398,6 @@ def render_admin_status_html(
     rendered = tpl
     for k, v in replacements.items():
         rendered = rendered.replace(k, v)
-    if "/static/security-uninstall.js" not in rendered and "</body>" in rendered:
-        rendered = rendered.replace("</body>", '  <script src="/static/security-uninstall.js" defer></script>\n</body>', 1)
     return HTMLResponse(
         rendered,
         status_code=http_status,
@@ -5280,20 +5304,6 @@ def mount_standalone_status_ui(
             unlock_csrf=unlock_csrf,
         )
 
-    async def tutorials_page_ep(request: Request) -> Response:
-        _ = request
-        html_doc = read_asset_text("tutorials.html")
-        if "/static/security-uninstall.js" not in html_doc and "</body>" in html_doc:
-            html_doc = html_doc.replace("</body>", '  <script src="/static/security-uninstall.js" defer></script>\n</body>', 1)
-        return HTMLResponse(
-            html_doc,
-            headers={
-                "Cache-Control": "no-store",
-                "X-Frame-Options": "DENY",
-                "Content-Security-Policy": "frame-ancestors 'none'",
-            },
-        )
-
     async def favicon_ep(request: Request) -> Response:
         _ = request
         svg_doc = read_asset_text("favicon.svg")
@@ -5321,61 +5331,6 @@ def mount_standalone_status_ui(
             headers={"Cache-Control": "public, max-age=3600", "X-Content-Type-Options": "nosniff"},
         )
 
-    _allowed_showcase_png_files = frozenset(
-        {
-            "case-01-blackhole.png",
-            "case-02-holo-cards.png",
-            "case-03-neon-canyon.png",
-        }
-    )
-
-    async def static_showcase_asset_ep(request: Request) -> Response:
-        showcase_file = str(request.path_params.get("showcase_file", "") or "").strip()
-        if showcase_file not in _allowed_showcase_png_files:
-            return Response("Not Found", status_code=404)
-        base_dir = Path(__file__).resolve().parent
-        candidates = [
-            base_dir / "static" / "showcase" / showcase_file,
-            base_dir.parent.parent / "assets" / "tutorials" / showcase_file,
-            base_dir.parent.parent.parent / "assets" / "tutorials" / showcase_file,
-        ]
-        for cand in candidates:
-            if cand.is_file():
-                return Response(
-                    cand.read_bytes(),
-                    media_type="image/png",
-                    headers={"Cache-Control": "public, max-age=3600", "X-Content-Type-Options": "nosniff"},
-                )
-        return Response("Not Found", status_code=404)
-
-    _allowed_tutorial_png_files = frozenset(
-        {
-            "gemini-step1-personal-intelligence.png",
-            "gemini-step2-connected-apps.png",
-            "gemini-step3-connectors-custom.png",
-            "gemini-step4-mcp-server-url.png",
-        }
-    )
-
-    async def static_tutorial_img_ep(request: Request) -> Response:
-        tut_file = str(request.path_params.get("tut_file", "") or "").strip()
-        if tut_file not in _allowed_tutorial_png_files:
-            return Response("Not Found", status_code=404)
-        base_dir = Path(__file__).resolve().parent
-        candidates = [
-            base_dir.parent.parent / "assets" / "tutorials" / tut_file,
-            base_dir.parent.parent.parent / "assets" / "tutorials" / tut_file,
-            base_dir / "static" / "showcase" / tut_file,
-        ]
-        for cand in candidates:
-            if cand.is_file():
-                return Response(
-                    cand.read_bytes(),
-                    media_type="image/png",
-                    headers={"Cache-Control": "public, max-age=3600", "X-Content-Type-Options": "nosniff"},
-                )
-        return Response("Not Found", status_code=404)
-
     async def tutorials_md_ep(request: Request) -> Response:
         _ = request
         from cosmos_mcp.core.tutorials_catalog import render_public_tutorials_markdown
@@ -5395,13 +5350,8 @@ def mount_standalone_status_ui(
         asset_name = request.path_params.get("asset_name", "")
         media_map = {
             "studio.css": "text/css; charset=utf-8",
-            "themes.css": "text/css; charset=utf-8",
             "studio.js": "application/javascript; charset=utf-8",
-            "brand-packs.js": "application/javascript; charset=utf-8",
-            "tutorials.js": "application/javascript; charset=utf-8",
-            "security-uninstall.js": "application/javascript; charset=utf-8",
             "index.html": "text/html; charset=utf-8",
-            "tutorials.html": "text/html; charset=utf-8",
             "favicon.svg": "image/svg+xml",
         }
         if asset_name not in media_map:
@@ -6964,6 +6914,309 @@ def mount_standalone_status_ui(
                     "quick_only": "仅使用 trycloudflare 临时通道",
                 }
                 msg = f"第 1 类通道策略已切换为：{pol_labels[raw_pol]}，已触发重新连接。"
+            elif sub_act == "channel_control":
+                ch_id = str(data.get("channel") or "").strip().lower()
+                ch_op = str(data.get("op") or "").strip().lower()
+                if ch_id not in ("openssh", "cf_quick", "cf_workers", "cf_tunnel", "self_hosted"):
+                    raise ValueError(
+                        f"不支持的穿透服务类型：{ch_id or '(空)'}（仅支持 openssh / cf_quick / cf_workers / cf_tunnel / self_hosted）。"
+                    )
+                if ch_op not in ("start", "stop", "restart"):
+                    raise ValueError(
+                        f"不支持的服务操作：{ch_op or '(空)'}（仅支持 start / stop / restart）。"
+                    )
+                saved_extra_cc = _read_saved_extra_cfg(policy)
+                cur_slots_cc, _, _ = _normalize_studio_gateways_cfg(policy, saved_extra_cc)
+                now_ts_cc = round(time.time(), 3)
+
+                inst_en = bool(cur_slots_cc["instant"]["enabled"])
+                inst_pol = _normalize_instant_policy(
+                    cur_slots_cc["instant"].get("instant_policy") or saved_extra_cc.get("instant_policy"),
+                    prefer_quick_tunnel=saved_extra_cc.get("prefer_quick_tunnel"),
+                    submode=str(cur_slots_cc["instant"].get("submode") or ""),
+                )
+                cf_quick_on = bool(
+                    inst_en
+                    and (
+                        inst_pol == "quick_only"
+                        or cur_slots_cc["instant"].get("trycloudflare_backup")
+                        or saved_extra_cc.get("instant_trycloudflare_backup")
+                    )
+                )
+                openssh_on = bool(inst_en and inst_pol != "quick_only")
+
+                if ch_id == "openssh":
+                    if ch_op == "start" or (ch_op == "restart" and not openssh_on):
+                        want_pol = "srv_us_only"
+                        _persist_extra_studio_config(
+                            policy,
+                            instant_policy=want_pol,
+                            prefer_quick_tunnel=False,
+                            instant_trycloudflare_backup=cf_quick_on,
+                            srvus_retry_requested_at=now_ts_cc,
+                            subchannel_reconnect_requested_at={"srv_us": now_ts_cc},
+                        )
+                        _update_studio_gateway_slot(
+                            policy,
+                            "instant",
+                            enabled=True,
+                            submode="public_gateway",
+                            select=True,
+                            extra_slot_fields={"instant_policy": want_pol, "trycloudflare_backup": cf_quick_on},
+                            port=port,
+                            set_public_url=set_public_url,
+                        )
+                        msg = "正在启动 OpenSSH 穿透通道…"
+                    elif ch_op == "stop":
+                        if cf_quick_on:
+                            _persist_extra_studio_config(
+                                policy,
+                                instant_policy="quick_only",
+                                prefer_quick_tunnel=True,
+                                instant_trycloudflare_backup=False,
+                            )
+                            _update_studio_gateway_slot(
+                                policy,
+                                "instant",
+                                enabled=True,
+                                submode="cloudflare",
+                                extra_slot_fields={"instant_policy": "quick_only", "trycloudflare_backup": False},
+                                port=port,
+                                set_public_url=set_public_url,
+                            )
+                        else:
+                            _update_studio_gateway_slot(
+                                policy,
+                                "instant",
+                                enabled=False,
+                                port=port,
+                                set_public_url=set_public_url,
+                            )
+                        msg = "已停止 OpenSSH 穿透通道。"
+                    else:
+                        _persist_extra_studio_config(
+                            policy,
+                            srvus_retry_requested_at=now_ts_cc,
+                            subchannel_reconnect_requested_at={"srv_us": now_ts_cc},
+                        )
+                        msg = "已触发重启 OpenSSH 穿透通道。"
+                elif ch_id == "cf_quick":
+                    if ch_op == "start" or (ch_op == "restart" and not cf_quick_on):
+                        if openssh_on:
+                            _persist_extra_studio_config(
+                                policy,
+                                instant_policy="srv_us_only",
+                                instant_trycloudflare_backup=True,
+                                subchannel_reconnect_requested_at={"trycloudflare": now_ts_cc},
+                            )
+                            _update_studio_gateway_slot(
+                                policy,
+                                "instant",
+                                enabled=True,
+                                extra_slot_fields={"instant_policy": "srv_us_only", "trycloudflare_backup": True},
+                                port=port,
+                                set_public_url=set_public_url,
+                            )
+                        else:
+                            _persist_extra_studio_config(
+                                policy,
+                                instant_policy="quick_only",
+                                prefer_quick_tunnel=True,
+                                instant_trycloudflare_backup=False,
+                                gateway_reconnect_requested_at={"instant": now_ts_cc},
+                            )
+                            _update_studio_gateway_slot(
+                                policy,
+                                "instant",
+                                enabled=True,
+                                submode="cloudflare",
+                                select=True,
+                                extra_slot_fields={"instant_policy": "quick_only", "trycloudflare_backup": False},
+                                port=port,
+                                set_public_url=set_public_url,
+                            )
+                        msg = "正在启动 Cloudflare 临时穿透（首次可能需要下载 cloudflared）…"
+                    elif ch_op == "stop":
+                        if openssh_on:
+                            _persist_extra_studio_config(
+                                policy,
+                                instant_trycloudflare_backup=False,
+                                instant_policy="srv_us_only",
+                                prefer_quick_tunnel=False,
+                            )
+                            _update_studio_gateway_slot(
+                                policy,
+                                "instant",
+                                enabled=True,
+                                submode="public_gateway",
+                                extra_slot_fields={"instant_policy": "srv_us_only", "trycloudflare_backup": False},
+                                port=port,
+                                set_public_url=set_public_url,
+                            )
+                        else:
+                            _update_studio_gateway_slot(
+                                policy,
+                                "instant",
+                                enabled=False,
+                                port=port,
+                                set_public_url=set_public_url,
+                            )
+                        msg = "已停止 Cloudflare 临时穿透（trycloudflare）。"
+                    else:
+                        _persist_extra_studio_config(
+                            policy,
+                            subchannel_reconnect_requested_at={"trycloudflare": now_ts_cc},
+                        )
+                        msg = "已触发重启 Cloudflare 临时穿透（trycloudflare）。"
+                elif ch_id == "cf_workers":
+                    wd_cand = _clean_https_candidate(
+                        data.get("public_url")
+                        or data.get("workers_dev_url")
+                        or cur_slots_cc["workers_dev"].get("public_url")
+                        or saved_extra_cc.get("workers_dev_url")
+                    )
+                    if ch_op == "stop":
+                        _update_studio_gateway_slot(
+                            policy,
+                            "workers_dev",
+                            enabled=False,
+                            port=port,
+                            set_public_url=set_public_url,
+                        )
+                        msg = "已停止 Cloudflare 固定网关（Workers）。"
+                    elif ch_op == "restart":
+                        if not wd_cand and not cur_slots_cc["workers_dev"]["enabled"]:
+                            raise ValueError("尚未部署 Cloudflare 固定网关，请先填写 API 令牌部署。")
+                        _persist_extra_studio_config(
+                            policy,
+                            gateway_reconnect_requested_at={"workers_dev": now_ts_cc},
+                        )
+                        if wd_cand and not cur_slots_cc["workers_dev"]["enabled"]:
+                            _update_studio_gateway_slot(
+                                policy,
+                                "workers_dev",
+                                enabled=True,
+                                submode="workers_dev",
+                                public_url=wd_cand,
+                                select=True,
+                                port=port,
+                                set_public_url=set_public_url,
+                            )
+                        msg = "已触发重启 Cloudflare 固定网关（Workers）。"
+                    else:
+                        if not wd_cand:
+                            raise ValueError("尚未部署 Cloudflare 固定网关，请先填写 API 令牌点击部署。")
+                        other_en_wd = sum(1 for g in STUDIO_GATEWAY_IDS if g != "workers_dev" and cur_slots_cc[g]["enabled"])
+                        _safe_hot_refresh_gateway_url(
+                            policy.state_root,
+                            wd_cand,
+                            port=port,
+                            prefix=policy.eff_prefix,
+                            tunnel_mode="workers_dev",
+                            gateway_id="workers_dev",
+                            other_enabled_count=other_en_wd,
+                        )
+                        _update_studio_gateway_slot(
+                            policy,
+                            "workers_dev",
+                            enabled=True,
+                            submode="workers_dev",
+                            public_url=wd_cand,
+                            select=True,
+                            port=port,
+                            set_public_url=set_public_url,
+                        )
+                        msg = "正在启动 Cloudflare 固定网关（Workers）…"
+                elif ch_id == "cf_tunnel":
+                    has_tok_cc = bool(load_tunnel_token(policy.state_root, prefix=policy.eff_prefix))
+                    sh_pub_cc = _clean_https_candidate(
+                        data.get("public_url")
+                        or cur_slots_cc["self_hosted"].get("public_url")
+                        or saved_extra_cc.get("vps_hub_url")
+                    )
+                    if ch_op == "stop":
+                        if str(cur_slots_cc["self_hosted"].get("submode") or "") == "cloudflare_token":
+                            _update_studio_gateway_slot(
+                                policy,
+                                "self_hosted",
+                                enabled=False,
+                                port=port,
+                                set_public_url=set_public_url,
+                            )
+                            msg = "已停止 Cloudflare 域名 Tunnel。"
+                        else:
+                            msg = "Cloudflare 域名 Tunnel 当前未运行。"
+                    elif ch_op == "restart":
+                        _persist_extra_studio_config(
+                            policy,
+                            gateway_reconnect_requested_at={"self_hosted": now_ts_cc},
+                        )
+                        msg = "已触发重启 Cloudflare 域名 Tunnel。"
+                    else:
+                        if not has_tok_cc and not sh_pub_cc:
+                            raise ValueError("尚未配置 Cloudflare Tunnel Token 或域名，请先在下方高级配置中保存。")
+                        _update_studio_gateway_slot(
+                            policy,
+                            "self_hosted",
+                            enabled=True,
+                            submode="cloudflare_token",
+                            public_url=sh_pub_cc or None,
+                            select=True,
+                            port=port,
+                            set_public_url=set_public_url,
+                        )
+                        msg = "正在启动 Cloudflare 域名 Tunnel…"
+                else:  # self_hosted
+                    cur_sh_sub = str(cur_slots_cc["self_hosted"].get("submode") or "").strip().lower()
+                    if ch_op == "stop":
+                        if cur_sh_sub != "cloudflare_token":
+                            _update_studio_gateway_slot(
+                                policy,
+                                "self_hosted",
+                                enabled=False,
+                                port=port,
+                                set_public_url=set_public_url,
+                            )
+                            msg = "已停止自有服务。"
+                        else:
+                            msg = "自有服务当前未运行（共享槽位正由 Cloudflare 域名 Tunnel 使用）。"
+                    elif ch_op == "restart":
+                        _persist_extra_studio_config(
+                            policy,
+                            gateway_reconnect_requested_at={"self_hosted": now_ts_cc},
+                        )
+                        msg = "已触发重启自有服务。"
+                    else:
+                        raw_pub_in = str(data.get("public_url") or "").strip()
+                        if raw_pub_in and "://" not in raw_pub_in:
+                            raw_pub_in = f"https://{raw_pub_in}"
+                        prev_sh_sub = cur_sh_sub
+                        prev_sh_pub = (
+                            ""
+                            if (prev_sh_sub == "cloudflare_token" and not raw_pub_in)
+                            else str(
+                                cur_slots_cc["self_hosted"].get("public_url")
+                                or saved_extra_cc.get("vps_hub_url")
+                                or ""
+                            ).strip()
+                        )
+                        sh_pub_cc = _clean_https_candidate(raw_pub_in or prev_sh_pub)
+                        if not sh_pub_cc or any(
+                            sfx in sh_pub_cc.lower() for sfx in (".srv.us", "trycloudflare.com")
+                        ):
+                            raise ValueError("请先填写外网 HTTPS 访问地址（例如 https://mcp.example.com）。")
+                        _update_studio_gateway_slot(
+                            policy,
+                            "self_hosted",
+                            enabled=True,
+                            submode="custom",
+                            public_url=sh_pub_cc,
+                            select=True,
+                            port=port,
+                            set_public_url=set_public_url,
+                        )
+                        msg = "已保存并启动自有服务外网地址…"
+                policy.refresh(force=True)
             elif sub_act == "reconnect_gateway":
                 gw_id_rec = str(data.get("gateway_id") or "").strip().lower()
                 if gw_id_rec not in STUDIO_GATEWAY_IDS:
@@ -7928,7 +8181,14 @@ def mount_standalone_status_ui(
             return err_resp
 
         raw_gw = str(data.get("gateway_id") or "").strip().lower()
-        if raw_gw and raw_gw not in STUDIO_GATEWAY_IDS:
+        allowed_conn_targets = set(STUDIO_GATEWAY_IDS) | {
+            "openssh",
+            "cf_quick",
+            "cf_workers",
+            "cf_tunnel",
+            "cloudflare",
+        }
+        if raw_gw and raw_gw not in allowed_conn_targets:
             return JSONResponse(
                 {"ok": False, "error": f"未知网关通道标识：{raw_gw}"},
                 status_code=400,
@@ -8938,9 +9198,66 @@ def mount_standalone_status_ui(
         if not sh_log_src:
             sh_log_src = sup_log.name
 
+        svc_openssh_src, svc_openssh_tail = _read_sanitized_log_tail([srvus_log], max_lines=40)
+        if not svc_openssh_tail and sup_log.is_file():
+            svc_openssh_src, svc_openssh_tail = _read_sanitized_log_tail(
+                [sup_log], max_lines=40, filter_keywords=("srv.us", "srvus", "openssh")
+            )
+        if not svc_openssh_src:
+            svc_openssh_src = srvus_log.name
+
+        svc_cfq_src, svc_cfq_tail = _read_sanitized_log_tail([cf_log], max_lines=40)
+        if not svc_cfq_tail and sup_log.is_file():
+            svc_cfq_src, svc_cfq_tail = _read_sanitized_log_tail(
+                [sup_log], max_lines=40, filter_keywords=("trycloudflare", "cloudflared", "quick")
+            )
+        if not svc_cfq_src:
+            svc_cfq_src = cf_log.name
+
+        svc_cfw_src, svc_cfw_tail = _read_sanitized_log_tail(
+            [sup_log],
+            max_lines=40,
+            filter_keywords=("workers", "workers_dev", "cf_workers", "relay", "wss", "1027", "healthz"),
+        )
+        if not svc_cfw_src:
+            svc_cfw_src = sup_log.name
+
+        svc_cft_src, svc_cft_tail = _read_sanitized_log_tail([cf_log], max_lines=40)
+        if len(svc_cft_tail) < 40 and sup_log.is_file():
+            sup_cft_src, sup_cft_tail = _read_sanitized_log_tail(
+                [sup_log],
+                max_lines=40 - len(svc_cft_tail),
+                filter_keywords=("cloudflare_token", "named", "tunnel_token"),
+            )
+            if sup_cft_tail:
+                svc_cft_tail = (svc_cft_tail + sup_cft_tail)[-40:]
+                svc_cft_src = f"{svc_cft_src} / {sup_cft_src}" if svc_cft_src else sup_cft_src
+        if not svc_cft_src:
+            svc_cft_src = cf_log.name
+
+        svc_sh_src, svc_sh_tail = _read_sanitized_log_tail([vps_ssh_log], max_lines=40)
+        if len(svc_sh_tail) < 40 and sup_log.is_file():
+            sup_sh_src2, sup_sh_tail2 = _read_sanitized_log_tail(
+                [sup_log],
+                max_lines=40 - len(svc_sh_tail),
+                filter_keywords=("self_hosted", "vps", "ssh", "custom", "caddy"),
+            )
+            if sup_sh_tail2:
+                svc_sh_tail = (svc_sh_tail + sup_sh_tail2)[-40:]
+                svc_sh_src = f"{svc_sh_src} / {sup_sh_src2}" if svc_sh_src else sup_sh_src2
+        if not svc_sh_src:
+            svc_sh_src = vps_ssh_log.name
+
         return JSONResponse(
             {
                 "ok": True,
+                "services": {
+                    "openssh": {"service_id": "openssh", "log_source": svc_openssh_src, "log_tail": svc_openssh_tail},
+                    "cf_quick": {"service_id": "cf_quick", "log_source": svc_cfq_src, "log_tail": svc_cfq_tail},
+                    "cf_workers": {"service_id": "cf_workers", "log_source": svc_cfw_src, "log_tail": svc_cfw_tail},
+                    "cf_tunnel": {"service_id": "cf_tunnel", "log_source": svc_cft_src, "log_tail": svc_cft_tail},
+                    "self_hosted": {"service_id": "self_hosted", "log_source": svc_sh_src, "log_tail": svc_sh_tail},
+                },
                 "gateways": {
                     "instant": {
                         "gateway_id": "instant",
@@ -9753,11 +10070,8 @@ def mount_standalone_status_ui(
     rebuilt_routes: List[Any] = [
         Route("/favicon.ico", endpoint=favicon_ep, methods=["GET"]),
         Route("/static/brand/{brand_file}", endpoint=static_brand_asset_ep, methods=["GET"]),
-        Route("/static/showcase/{showcase_file}", endpoint=static_showcase_asset_ep, methods=["GET"]),
-        Route("/static/tutorials/{tut_file}", endpoint=static_tutorial_img_ep, methods=["GET"]),
         Route("/static/{asset_name}", endpoint=static_asset_ep, methods=["GET"]),
         Route("/studio", endpoint=studio_page_ep, methods=["GET"]),
-        Route("/tutorials", endpoint=tutorials_page_ep, methods=["GET"]),
         Route("/tutorials.md", endpoint=tutorials_md_ep, methods=["GET", "HEAD"]),
         Route("/llms.txt", endpoint=tutorials_md_ep, methods=["GET", "HEAD"]),
         Route("/api/studio/state", endpoint=studio_state_ep, methods=["GET"]),

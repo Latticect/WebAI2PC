@@ -959,9 +959,9 @@ def master_seed_secret_path(state_root: Path, prefix: str = "pc") -> Path:
 
 
 def _create_tls12_ssl_context() -> ssl.SSLContext:
-    ctx = ssl.create_default_context()
-    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-    return ctx
+    from cosmos_mcp.core.net_power import create_verified_ssl_context
+
+    return create_verified_ssl_context()
 
 
 def _build_gateway_proxy_opener(
@@ -974,8 +974,7 @@ def _build_gateway_proxy_opener(
         return None
     eff_ctx = ssl_context
     if eff_ctx is None:
-        eff_ctx = ssl.create_default_context()
-        eff_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        eff_ctx = _create_tls12_ssl_context()
     with contextlib.suppress(Exception):
         from cosmos_mcp.core.net_power import build_proxy_opener
 
@@ -1014,8 +1013,7 @@ def probe_public_gateway_online(base_url: str = "", timeout_sec: float = 1.5) ->
 
     target_url = f"{clean_base}/healthz"
     eff_timeout = max(0.2, float(timeout_sec or 1.5))
-    ctx = ssl.create_default_context()
-    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx = _create_tls12_ssl_context()
     openers: List[urllib.request.OpenerDirector] = []
     if host_low in ("127.0.0.1", "::1", "localhost"):
         openers.append(
@@ -1901,8 +1899,7 @@ def _build_cf_api_openers(api_base_url: str) -> List[urllib.request.OpenerDirect
     if host in ("127.0.0.1", "::1", "localhost"):
         return [urllib.request.build_opener(urllib.request.ProxyHandler({}))]
     openers: List[urllib.request.OpenerDirector] = []
-    ctx = ssl.create_default_context()
-    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx = _create_tls12_ssl_context()
     https_handler = urllib.request.HTTPSHandler(context=ctx)
     proxy = _detect_system_proxy("https", target_host=host)
     proxy_op = _build_gateway_proxy_opener(proxy, ssl_context=ctx)
