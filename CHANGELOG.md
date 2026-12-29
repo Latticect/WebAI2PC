@@ -2,6 +2,15 @@
 
 本项目遵循语义化版本号（Semantic Versioning）规范。
 
+## [1.3.4] - 2026-12-28
+
+修复命令安全护栏引号拼接折叠的 ReDoS 风险，并补齐 Docker 绑定挂载/跨挂载点原子落盘与快照恢复的 `EXDEV` 回退机制。
+
+### 变更与修复（Changed & Fixed）
+- **命令护栏线性时间引号折叠（`src/cosmos_mcp/core/guard.py`）**：将 `fold_shell_quote_concatenation` 替换为基于词元扫描的线性时间折叠逻辑，消除长未闭合/非分隔符词元在存在引号时的回溯风险。
+- **跨挂载点原子写盘与恢复回退（`src/cosmos_mcp/core/fs_io.py`、`src/cosmos_mcp/core/fs_tx.py`）**：新增 Linux `mount_id` 挂载点识别并在 `os.replace` 遇到 `errno.EXDEV` 时回退至目标父目录暂存与清理，兼容 Docker 卷/绑定挂载场景。
+- **回归测试补齐（`tests/test_batch1_net_and_daemon_resilience.py`、`tests/test_s3_protocol.py`、`tests/test_self_updater.py`）**：补充 ReDoS 耗时回归、Docker `EXDEV` 暂存清理回归及 `1.3.4` 版本断言。
+
 ## [1.3.3] - 2026-12-28
 
 为全平台（macOS / Linux / Windows）补齐宿主机环境变量快照注入、显式刷新操作，以及独立可供 AI 写入的 `<state_root>/custom_env.json` 自定义环境变量存储，并同步加固并发安全与只读边界。
