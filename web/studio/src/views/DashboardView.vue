@@ -205,7 +205,10 @@ async function refreshAuditHistory(): Promise<void> {
   }
 }
 
+let diffReqSeq = 0;
+
 async function viewDiff(item: SnapshotItem): Promise<void> {
+  const seq = ++diffReqSeq;
   diffTargetPath.value = item.path;
   diffFallbackTime.value = item.latest_at || "";
   diffData.value = null;
@@ -215,6 +218,7 @@ async function viewDiff(item: SnapshotItem): Promise<void> {
     const res = await apiGet<SnapshotDiffResult>(
       `/api/studio/recovery/diff?path=${encodeURIComponent(item.path)}`,
     );
+    if (seq !== diffReqSeq) return;
     if (!res.ok) {
       diffModalOpen.value = false;
       toast(res.error || "读取变更差异失败", "error");
@@ -222,15 +226,20 @@ async function viewDiff(item: SnapshotItem): Promise<void> {
     }
     diffData.value = res;
   } catch {
+    if (seq !== diffReqSeq) return;
     diffModalOpen.value = false;
     toast("读取变更差异失败", "error");
   } finally {
-    diffLoading.value = false;
+    if (seq === diffReqSeq) {
+      diffLoading.value = false;
+    }
   }
 }
 
 function closeDiffModal(): void {
+  diffReqSeq += 1;
   diffModalOpen.value = false;
+  diffLoading.value = false;
 }
 
 async function undoFile(path: string): Promise<void> {
