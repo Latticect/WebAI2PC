@@ -228,6 +228,23 @@ export interface SnapshotItem {
   existed_before?: boolean;
 }
 
+export interface SnapshotDiffResult {
+  path?: string;
+  file_name?: string;
+  op?: string;
+  existed_before?: boolean;
+  after_exists?: boolean;
+  is_binary?: boolean;
+  before_bytes?: number;
+  after_bytes?: number;
+  latest_at?: string;
+  added_lines?: number;
+  removed_lines?: number;
+  diff_text?: string;
+  before_preview?: string;
+  after_preview?: string;
+}
+
 export interface TrashItem {
   trash_id: string;
   original_path?: string;

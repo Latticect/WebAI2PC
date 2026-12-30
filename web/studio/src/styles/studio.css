@@ -592,6 +592,58 @@ details.advanced[open] > summary::before { content: "▾ "; }
   box-shadow: var(--shadow-md);
 }
 
+.modal-card-wide {
+  max-width: 860px;
+}
+
+/* Diff Preview Modal */
+.diff-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+}
+
+.diff-viewer {
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  max-height: 55vh;
+  overflow: auto;
+  padding: 6px 0;
+}
+
+.diff-line {
+  padding: 0 12px;
+  white-space: pre;
+  min-width: max-content;
+  color: var(--ink);
+}
+
+.diff-line.hunk {
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-weight: 600;
+}
+
+.diff-line.add {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.diff-line.del {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
 /* Toast */
 .toast-container {
   position: fixed;

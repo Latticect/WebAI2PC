@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { apiGet, apiPost, copyToClipboard } from "../api/client";
-import { applyState, openSettings, toast, useStudioStore } from "../stores/studio";
+import { applyState, openSettings, refreshState, toast, useStudioStore } from "../stores/studio";
 import FolderPickerModal from "../components/FolderPickerModal.vue";
+import DiffPreviewModal from "../components/DiffPreviewModal.vue";
 import ConnectivityCheckPanel from "../components/ConnectivityCheckPanel.vue";
 import {
   dotColor,
@@ -10,20 +11,32 @@ import {
   resolveChannels,
   type ServiceCategory,
 } from "../utils/channels";
-import type { ConnectivityCheckResult, SafetyMode, SnapshotItem } from "../types/studio";
+import type {
+  ConnectivityCheckResult,
+  SafetyMode,
+  SnapshotDiffResult,
+  SnapshotItem,
+} from "../types/studio";
 
 const { store, gatewaysMap, pairCode } = useStudioStore();
 
 const pickerOpen = ref(false);
-const activeBottomTab = ref<"tasks" | "recovery">("tasks");
+const activeBottomTab = ref<"tasks" | "history" | "recovery">("tasks");
 const selectedCategory = ref<ServiceCategory>("openssh");
 const categoryTouched = ref(false);
 const checkingTarget = ref("");
 const lastCheckedTarget = ref("openssh");
 const connResult = ref<ConnectivityCheckResult | null>(null);
 const connError = ref("");
-const diffText = ref("");
-const diffPath = ref("");
+const diffModalOpen = ref(false);
+const diffLoading = ref(false);
+const diffUndoing = ref(false);
+const diffData = ref<SnapshotDiffResult | null>(null);
+const diffTargetPath = ref("");
+const diffFallbackTime = ref("");
+const auditQuery = ref("");
+const auditOnlyIssues = ref(false);
+const auditRefreshing = ref(false);
 
 const SAFETY_TIERS: Array<{ code: SafetyMode; title: string; sub: string }> = [
   { code: "readonly", title: "L1 只读浏览", sub: "仅允许检索与读取，禁改文件禁跑命令" },
@@ -161,27 +174,83 @@ async function killTask(jobId?: string): Promise<void> {
   toast(res.message || "任务已终止", "ok");
 }
 
-async function viewDiff(item: SnapshotItem): Promise<void> {
-  const res = await apiGet<{ diff_text?: string }>(
-    `/api/studio/recovery/diff?path=${encodeURIComponent(item.path)}`,
-  );
-  if (!res.ok) {
-    toast(res.error || "读取变更差异失败", "error");
-    return;
+const auditEvents = computed(() => store.recoveryData.audit_events || []);
+
+const filteredAuditEvents = computed(() => {
+  const q = auditQuery.value.trim().toLowerCase();
+  return auditEvents.value.filter((ev) => {
+    if (auditOnlyIssues.value && ev.ok && !ev.blocked) return false;
+    if (!q) return true;
+    const hay = [
+      ev.title_zh || "",
+      ev.tool || "",
+      ev.caller || "",
+      ev.target_path || "",
+      ev.status_label || "",
+      ev.error || "",
+    ]
+      .join(" ")
+      .toLowerCase();
+    return hay.includes(q);
+  });
+});
+
+async function refreshAuditHistory(): Promise<void> {
+  if (auditRefreshing.value) return;
+  auditRefreshing.value = true;
+  try {
+    await refreshState();
+  } finally {
+    auditRefreshing.value = false;
   }
-  diffPath.value = item.path;
-  diffText.value = res.diff_text || "（无文本差异或为二进制文件）";
+}
+
+async function viewDiff(item: SnapshotItem): Promise<void> {
+  diffTargetPath.value = item.path;
+  diffFallbackTime.value = item.latest_at || "";
+  diffData.value = null;
+  diffModalOpen.value = true;
+  diffLoading.value = true;
+  try {
+    const res = await apiGet<SnapshotDiffResult>(
+      `/api/studio/recovery/diff?path=${encodeURIComponent(item.path)}`,
+    );
+    if (!res.ok) {
+      diffModalOpen.value = false;
+      toast(res.error || "读取变更差异失败", "error");
+      return;
+    }
+    diffData.value = res;
+  } catch {
+    diffModalOpen.value = false;
+    toast("读取变更差异失败", "error");
+  } finally {
+    diffLoading.value = false;
+  }
+}
+
+function closeDiffModal(): void {
+  diffModalOpen.value = false;
 }
 
 async function undoFile(path: string): Promise<void> {
-  const res = await apiPost("/api/studio/recovery", { action: "undo", path });
-  if (!res.ok) {
-    toast(res.error || "撤回修改失败", "error");
-    return;
+  if (diffUndoing.value) return;
+  diffUndoing.value = true;
+  try {
+    const res = await apiPost("/api/studio/recovery", { action: "undo", path });
+    if (!res.ok) {
+      toast(res.error || "撤回修改失败", "error");
+      return;
+    }
+    applyState(res);
+    if (diffModalOpen.value && (diffTargetPath.value === path || diffData.value?.path === path)) {
+      diffModalOpen.value = false;
+      diffData.value = null;
+    }
+    toast(res.message || "已撤回文件修改", "ok");
+  } finally {
+    diffUndoing.value = false;
   }
-  applyState(res);
-  diffText.value = "";
-  toast(res.message || "已撤回文件修改", "ok");
 }
 
 async function restoreTrash(trashId: string): Promise<void> {
@@ -444,6 +513,14 @@ async function restoreTrash(trashId: string): Promise<void> {
           <button
             type="button"
             class="subtab"
+            :class="{ active: activeBottomTab === 'history' }"
+            @click="activeBottomTab = 'history'"
+          >
+            执行历史（{{ auditEvents.length }}）
+          </button>
+          <button
+            type="button"
+            class="subtab"
             :class="{ active: activeBottomTab === 'recovery' }"
             @click="activeBottomTab = 'recovery'"
           >
@@ -457,6 +534,15 @@ async function restoreTrash(trashId: string): Promise<void> {
           @click="killTask()"
         >
           终止全部
+        </button>
+        <button
+          v-else-if="activeBottomTab === 'history'"
+          type="button"
+          class="btn btn-sm btn-ghost"
+          :disabled="auditRefreshing"
+          @click="refreshAuditHistory"
+        >
+          {{ auditRefreshing ? "刷新中…" : "刷新记录" }}
         </button>
       </div>
 
@@ -481,6 +567,64 @@ async function restoreTrash(trashId: string): Promise<void> {
             >
               终止
             </button>
+          </li>
+        </ul>
+      </template>
+
+      <template v-else-if="activeBottomTab === 'history'">
+        <div class="row" style="gap: 8px;">
+          <input
+            v-model="auditQuery"
+            type="search"
+            class="input flex-1"
+            placeholder="搜索操作名、工具名、路径或报错信息…"
+          />
+          <label class="row" style="font-size: 12.5px; color: var(--ink-secondary); cursor: pointer;">
+            <input v-model="auditOnlyIssues" type="checkbox" />
+            <span>仅看异常 / 拦截</span>
+          </label>
+        </div>
+        <ul class="list">
+          <li v-if="!auditEvents.length" class="list-empty">
+            暂无最近工具与命令执行记录；AI 调用工具后将在此显示。
+          </li>
+          <li v-else-if="!filteredAuditEvents.length" class="list-empty">
+            没有匹配当前筛选条件的执行记录
+          </li>
+          <li
+            v-for="(ev, idx) in filteredAuditEvents"
+            :key="ev.call_id || `${ev.time_text || ''}-${ev.tool || ''}-${idx}`"
+            class="list-item"
+          >
+            <div style="min-width: 0; flex: 1;">
+              <div class="row" style="gap: 6px;">
+                <span
+                  class="badge"
+                  :class="ev.ok ? 'badge-ok' : ev.blocked ? 'badge-warn' : 'badge-danger'"
+                >
+                  {{ ev.status_label || (ev.ok ? "正常完成" : ev.blocked ? "安全拦截" : "执行异常") }}
+                </span>
+                <strong style="font-size: 13px;">{{ ev.title_zh || ev.tool || "-" }}</strong>
+                <code
+                  v-if="ev.tool && ev.tool !== ev.title_zh"
+                  style="font-size: 11.5px; color: var(--ink-muted);"
+                >
+                  {{ ev.tool }}
+                </code>
+              </div>
+              <div style="font-size: 11.5px; color: var(--ink-muted); margin-top: 2px; word-break: break-all;">
+                <span>时间：{{ ev.time_text || "-" }}</span>
+                <span> · 耗时 {{ ev.duration_ms ?? 0 }} ms</span>
+                <span v-if="ev.caller"> · 调用方：{{ ev.caller }}</span>
+                <span v-if="ev.target_path"> · 路径：<code>{{ ev.target_path }}</code></span>
+              </div>
+              <div
+                v-if="!ev.ok && ev.error"
+                style="font-size: 11.5px; color: var(--danger); margin-top: 2px; word-break: break-word;"
+              >
+                说明：{{ ev.error }}
+              </div>
+            </div>
           </li>
         </ul>
       </template>
@@ -517,16 +661,19 @@ async function restoreTrash(trashId: string): Promise<void> {
             </ul>
           </div>
         </div>
-        <div v-if="diffText" class="stack-sm">
-          <div class="row-between">
-            <span class="field-label" style="margin: 0;">差异预览：<code>{{ diffPath }}</code></span>
-            <button type="button" class="btn btn-sm btn-ghost" @click="diffText = ''">收起</button>
-          </div>
-          <pre class="code-box">{{ diffText }}</pre>
-        </div>
       </template>
     </section>
 
     <FolderPickerModal v-if="pickerOpen" :open="pickerOpen" @close="pickerOpen = false" />
+    <DiffPreviewModal
+      :open="diffModalOpen"
+      :loading="diffLoading"
+      :diff="diffData"
+      :target-path="diffTargetPath"
+      :fallback-time="diffFallbackTime"
+      :undoing="diffUndoing"
+      @close="closeDiffModal"
+      @undo="undoFile"
+    />
   </div>
 </template>
