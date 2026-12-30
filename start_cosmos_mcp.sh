@@ -36,7 +36,7 @@ find_uv() {
         echo "${u}"
         return 0
     fi
-    for u in "${HOME}/.local/bin/uv" "${HOME}/.cargo/bin/uv"; do
+    for u in "${HOME}/.local/bin/uv" "${HOME}/.cargo/bin/uv" "/opt/homebrew/bin/uv" "/usr/local/bin/uv"; do
         if [[ -x "${u}" ]]; then
             echo "${u}"
             return 0
@@ -45,7 +45,40 @@ find_uv() {
     return 1
 }
 
+IS_LIGHTWEIGHT=0
+case "${1:-}" in
+    --version|--help|-h)
+        IS_LIGHTWEIGHT=1
+        ;;
+esac
+
+resolve_py_with_uv() {
+    local uv_bin="$1"
+    [[ -n "${uv_bin}" && -x "${uv_bin}" ]] || return 1
+    local uv_found=""
+    uv_found="$("${uv_bin}" python find '>=3.10,<3.15' 2>/dev/null || true)"
+    if [[ -n "${uv_found}" ]] && probe_py "${uv_found}"; then
+        PY_BIN="${uv_found}"
+        return 0
+    fi
+    if [[ "${IS_LIGHTWEIGHT}" != "1" && "${COSMOS_NO_UV_INSTALL:-}" != "1" ]]; then
+        if [[ "${COSMOS_NO_PAUSE:-}" == "1" || -n "${PYTEST_CURRENT_TEST:-}" ]]; then
+            "${uv_bin}" python install 3.12 >/dev/null 2>&1 || true
+        else
+            echo "未检测到 Python 3.10~3.14，正在通过 uv 自动安装 Python 3.12..." >&2
+            "${uv_bin}" python install 3.12 >&2 || true
+        fi
+        uv_found="$("${uv_bin}" python find 3.12 2>/dev/null || true)"
+        if [[ -n "${uv_found}" ]] && probe_py "${uv_found}"; then
+            PY_BIN="${uv_found}"
+            return 0
+        fi
+    fi
+    return 1
+}
+
 PY_BIN=""
+UV_BIN=""
 if [[ -n "${PYTHON:-}" ]] && probe_py "${PYTHON}"; then
     if [[ "${PYTHON}" != */* ]]; then
         PY_BIN="$(command -v "${PYTHON}")"
@@ -63,19 +96,26 @@ elif [[ -x "${STATE_ROOT}/python-embed/bin/python" ]] && probe_core_deps "${STAT
 elif [[ -x "${STATE_ROOT}/.venv/bin/python" ]] && probe_py "${STATE_ROOT}/.venv/bin/python"; then
     PY_BIN="${STATE_ROOT}/.venv/bin/python"
 else
-    for cand in \
-        "$(command -v python3 2>/dev/null || true)" \
-        "/opt/homebrew/bin/python3" \
-        "/usr/local/bin/python3" \
-        "${HOME}/miniconda3/bin/python3" \
-        "${HOME}/anaconda3/bin/python3" \
-        "/opt/miniconda3/bin/python3" \
-        "/opt/anaconda3/bin/python3"; do
-        if probe_py "${cand}"; then
-            PY_BIN="${cand}"
-            break
-        fi
-    done
+    # 优先检测并利用 uv 获取 Python 3.10~3.14（后续由 bootstrap.py 自动通过 uv venv / uv pip 管理独立环境）
+    UV_BIN="$(find_uv || true)"
+    if [[ -n "${UV_BIN}" ]]; then
+        resolve_py_with_uv "${UV_BIN}" || true
+    fi
+    if [[ -z "${PY_BIN}" ]]; then
+        for cand in \
+            "$(command -v python3 2>/dev/null || true)" \
+            "/opt/homebrew/bin/python3" \
+            "/usr/local/bin/python3" \
+            "${HOME}/miniconda3/bin/python3" \
+            "${HOME}/anaconda3/bin/python3" \
+            "/opt/miniconda3/bin/python3" \
+            "/opt/anaconda3/bin/python3"; do
+            if probe_py "${cand}"; then
+                PY_BIN="${cand}"
+                break
+            fi
+        done
+    fi
     if [[ -z "${PY_BIN}" && -d "${HOME}/.local/share/uv/python" ]]; then
         for uv_py in "${HOME}/.local/share/uv/python"/cpython-3.1*/bin/python3; do
             if probe_py "${uv_py}"; then
@@ -83,23 +123,6 @@ else
                 break
             fi
         done
-    fi
-    if [[ -z "${PY_BIN}" ]]; then
-        UV_BIN="$(find_uv || true)"
-        if [[ -n "${UV_BIN}" ]]; then
-            UV_FOUND="$("${UV_BIN}" python find '>=3.10,<3.15' 2>/dev/null || true)"
-            if [[ -n "${UV_FOUND}" ]] && probe_py "${UV_FOUND}"; then
-                PY_BIN="${UV_FOUND}"
-            elif [[ "${COSMOS_NO_UV_INSTALL:-}" != "1" ]]; then
-                echo "未检测到 Python 3.10~3.14，正在通过 uv 自动安装 Python 3.12..." >&2
-                if "${UV_BIN}" python install 3.12 >&2; then
-                    UV_FOUND="$("${UV_BIN}" python find 3.12 2>/dev/null || true)"
-                    if [[ -n "${UV_FOUND}" ]] && probe_py "${UV_FOUND}"; then
-                        PY_BIN="${UV_FOUND}"
-                    fi
-                fi
-            fi
-        fi
     fi
     if [[ -z "${PY_BIN}" && -x "${SCRIPT_DIR}/python-embed/bin/python3" ]] && probe_py "${SCRIPT_DIR}/python-embed/bin/python3"; then
         PY_BIN="${SCRIPT_DIR}/python-embed/bin/python3"
@@ -113,7 +136,37 @@ else
 fi
 
 if [[ -z "${PY_BIN}" ]]; then
-    echo "未检测到可用的 Python 3.10~3.14 环境。建议安装 uv（https://docs.astral.sh/uv/）或 Python 3.12 后重试。" >&2
+    echo "未检测到 uv 或可用的 Python 3.10~3.14 环境。" >&2
+    echo "优先推荐安装 uv（自动配置 Python 3.12 与依赖，极速启动）：" >&2
+    echo "  uv 官方安装指南：https://docs.astral.sh/uv/getting-started/installation/" >&2
+    echo "  uv GitHub 下载地址：https://github.com/astral-sh/uv/releases" >&2
+    if [[ -z "${UV_BIN}" && -t 0 && "${COSMOS_NO_PAUSE:-}" != "1" && "${COSMOS_NO_UV_INSTALL:-}" != "1" && -z "${PYTEST_CURRENT_TEST:-}" ]]; then
+        read -r -p "是否立即自动下载并安装 uv 并继续启动？[Y/n] (直接回车默认 Y): " INSTALL_UV_CHOICE || INSTALL_UV_CHOICE="N"
+        INSTALL_UV_CHOICE="${INSTALL_UV_CHOICE:-Y}"
+        case "${INSTALL_UV_CHOICE}" in
+            [Yy]*)
+                echo "正在通过官方脚本安装 uv，请稍候..." >&2
+                if command -v curl >/dev/null 2>&1; then
+                    curl -LsSf https://astral.sh/uv/install.sh | sh >&2 || true
+                elif command -v wget >/dev/null 2>&1; then
+                    wget -qO- https://astral.sh/uv/install.sh | sh >&2 || true
+                else
+                    echo "未找到 curl 或 wget，无法自动下载 uv，请手动前往上方地址安装。" >&2
+                fi
+                UV_BIN="$(find_uv || true)"
+                if [[ -n "${UV_BIN}" ]]; then
+                    echo "uv 安装完成，正在通过 uv 准备 Python 3.12 运行环境..." >&2
+                    resolve_py_with_uv "${UV_BIN}" || true
+                fi
+                ;;
+            *)
+                ;;
+        esac
+    fi
+fi
+
+if [[ -z "${PY_BIN}" ]]; then
+    echo "也可从 https://www.python.org/downloads/ 或 Homebrew 安装 Python 3.12 后重试。" >&2
     exit 1
 fi
 

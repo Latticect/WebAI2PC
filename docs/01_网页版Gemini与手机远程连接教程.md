@@ -8,10 +8,14 @@
 
 ## 一、默认模式：30 秒连上网页版 Gemini（推荐先按这里做）
 
-### 第 1 步：完整解压并双击启动，复制 `/mcp` 地址
+### 第 1 步：完整解压并优先使用 `uv` 启动，复制 `/mcp` 地址
 
-1. 前往 [Releases 发布页](https://github.com/cosmosomo/WebAI2PC/releases) 下载发行包（Windows 免装 Python 选 `win64-full.zip`，已装 Python 3.10+ 或 macOS / Linux 选标准 `zip`），**先完整解压缩到普通文件夹**（不要在压缩包预览窗口里直接双击）。
-2. 启动本地控制台：
+> **优先推荐使用 [`uv`](https://docs.astral.sh/uv/getting-started/installation/) 启动**：启动脚本会优先检测并调用 `uv` 自动配置 Python 3.12 独立环境与依赖；若本机既无 `uv` 也无适配的 Python 3.10~3.14，脚本会直接询问是否自动安装 `uv`。
+> - **uv 官方安装指南**：[https://docs.astral.sh/uv/getting-started/installation/](https://docs.astral.sh/uv/getting-started/installation/)
+> - **uv GitHub Releases 下载地址**：[https://github.com/astral-sh/uv/releases](https://github.com/astral-sh/uv/releases)
+
+1. 克隆本仓库源码，或前往 [Releases 发布页](https://github.com/Latticect/WebAI2PC/releases) 下载发行包（配合 `uv` 或已装 Python 3.10+ 选标准 `zip`，Windows 无网/免装环境兜底选 `win64-full.zip`），**先完整解压缩到普通文件夹**（不要在压缩包预览窗口里直接双击）。
+2. 启动本地控制台（支持一键脚本自动优先调用 `uv`，或在包含 `pyproject.toml` 的源码目录直接运行 `uv run cosmos-mcp start --open-browser`）：
    - **Windows**：双击 `一键启动_Cosmos_MCP.bat`
    - **macOS / Linux**：在终端运行 `./start_cosmos_mcp.sh`
 3. 浏览器会自动打开本地控制台 `http://127.0.0.1:8096/`，默认直接开启 **「系统内置 OpenSSH 免登录直连」**：直接调用电脑系统自带的 OpenSSH（`ssh`）客户端与本机持久 `Ed25519` 密钥（私钥留存本机不上传），建立 `SSHv2`（`ChaCha20-Poly1305 / AES-256-GCM`）加密反向隧道并经 `srv.us` 公共中继连接免登录固定网址（如 `https://xxxxx.srv.us/mcp`，公网 `HTTPS/TLS` + 本地隔离垫片与 `OAuth 2.1 PKCE S256` 二次鉴权，零额外安装，启动等待预算 `10` 秒，重启电脑网址不变）；卡片内同时提供 **「Cloudflare 临时加密通道（trycloudflare 备用）」**（`--mode cloudflare` / `--mode trycloudflare`）独立开关，由经 `SHA-256` 校验下载的官方 `cloudflared` 建立出站 `443` `TLS + HTTP/2`（`--protocol http2`）加密隧道，公网 `HTTPS/TLS` 在 Cloudflare 边缘终结后回源本机 `127.0.0.1` 并由本机识别 `Cf-Ray` / `X-Forwarded-*` 阻断 `/studio` 管理面与执行 `OAuth 2.1 + PKCE（SHA-256）` 鉴权（可与 OpenSSH 固定通道同时在线，或在网络封禁 `22` 端口时启用）。
