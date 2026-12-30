@@ -15,8 +15,10 @@ Perform the local source checkout, background launch, and health check directly 
    - **Primary (Recommended)**: Run `git clone https://github.com/cosmosomo/WebAI2PC.git <target_dir>` (e.g., `D:\WebAI2PC` or `~/WebAI2PC`; if already cloned, run `git pull --ff-only` to stay synced with `main`).
    - **If `git` is absent**: Download the `main` source archive `https://github.com/cosmosomo/WebAI2PC/archive/refs/heads/main.zip` and extract it completely into a regular folder.
    - **Fallback ONLY when a target Windows machine lacks both Python and Git and cannot install them**: Download the offline bundle `*win64-full.zip` (with embedded Python 3.12) from `https://github.com/cosmosomo/WebAI2PC/releases`.
-2. **Launch in the Background & Verify Readiness**:
-   - **Windows**: Run `一键启动_Cosmos_MCP.bat` in the background inside the repo folder (creates `.venv` and installs dependencies automatically or reuses existing Python).
+2. **Launch in the Background & Verify Readiness (`uv` Recommended)**:
+   - **Prefer `uv`**: When `uv` is available, the launcher scripts and bootstrapper automatically prioritize `uv` to provision Python 3.12 `.venv` and install dependencies rapidly; in a source checkout containing `pyproject.toml`, you can also launch directly via `uv run cosmos-mcp start --open-browser`.
+   - **If neither `uv` nor Python `3.10–3.14` is installed**: Guide the user to install `uv` (Official Guide: `https://docs.astral.sh/uv/getting-started/installation/`, GitHub Releases: `https://github.com/astral-sh/uv/releases`; Windows PowerShell: `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"`; macOS / Linux: `curl -LsSf https://astral.sh/uv/install.sh | sh`), or confirm automatic installation when prompted by the interactive startup script.
+   - **Windows**: Run `一键启动_Cosmos_MCP.bat` in the background inside the repo folder (prioritizes `uv` to create `.venv` and install dependencies, or reuses existing Python).
    - **macOS / Linux**: Run `chmod +x start_cosmos_mcp.sh && ./start_cosmos_mcp.sh`.
    - Poll `http://127.0.0.1:8096/healthz` until ready, then read the generated public `/mcp` HTTPS URL for the user.
 3. **Strict Security Boundaries**:
@@ -41,9 +43,14 @@ Follow these step-by-step co-setup rules:
    - **Without `git` (Python `3.10+` installed)**: Download `https://github.com/cosmosomo/WebAI2PC/archive/refs/heads/main.zip` and extract it completely into a regular folder (the launcher auto-detects official Python, Conda, or `uv` and skips Windows Store stubs).
 2. **Fallback Option: Offline Portable ZIP When Windows Lacks Python/Git and Cannot Install Them**:
    - **Only when a target Windows PC has neither Python nor Git and cannot install them**, download `*win64-full.zip` (includes portable Python 3.12) from `https://github.com/cosmosomo/WebAI2PC/releases` and **extract the entire archive to a normal folder first** (never double-click inside WinRAR / 7-Zip / Explorer ZIP preview).
-3. **Launch the Local Console**:
-   - **Windows**: Open the repo or extracted folder and double-click `一键启动_Cosmos_MCP.bat`.
-   - **macOS / Linux**: Open a terminal in the folder and run `chmod +x start_cosmos_mcp.sh && ./start_cosmos_mcp.sh`.
+3. **Launch the Local Console (`uv` Recommended)**:
+   - **Recommended `uv` Download & Install (zero manual Python setup)**:
+     - Official Installation Guide: `https://docs.astral.sh/uv/getting-started/installation/`
+     - GitHub Releases Download: `https://github.com/astral-sh/uv/releases`
+     - Windows (PowerShell): `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"`
+     - macOS / Linux: `curl -LsSf https://astral.sh/uv/install.sh | sh`
+   - **Windows**: Open the repo or extracted folder and double-click `一键启动_Cosmos_MCP.bat` (prioritizes `uv`; prompts to install `uv` automatically if neither `uv` nor Python `3.10–3.14` is found), or run `uv run cosmos-mcp start --open-browser` in a source checkout containing `pyproject.toml`.
+   - **macOS / Linux**: Open a terminal in the folder and run `chmod +x start_cosmos_mcp.sh && ./start_cosmos_mcp.sh` (prioritizes `uv`; prompts to install `uv` when missing), or run `uv run cosmos-mcp start --open-browser` in a source checkout containing `pyproject.toml`.
    - The server starts silently in the background with zero terminal popups and opens `http://127.0.0.1:8096/` (`WebAI2PC Local Console`).
 
 ## 3. First-Time Registration-Free Connection to Web Gemini / ChatGPT (3 Steps)

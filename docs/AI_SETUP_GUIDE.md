@@ -12,8 +12,10 @@
    - **首选（推荐）**：直接 `git clone https://github.com/cosmosomo/WebAI2PC.git <目标目录>`（如 `D:\WebAI2PC` 或 `~/WebAI2PC`；若目标目录已存在则执行 `git pull --ff-only` 更新到最新 `main`）。
    - **本机无 `git` 时**：直接下载源码归档 `https://github.com/cosmosomo/WebAI2PC/archive/refs/heads/main.zip` 并完整解压到普通目录。
    - **仅当 Windows 完全无 Python 且无法安装时**：才从 Releases 兜底拉取带内置 Python 的 `*win64-full.zip`。
-2. **后台启动并核验就绪**：
-   - Windows：在源码目录后台运行 `一键启动_Cosmos_MCP.bat`（启动脚本会自动创建独立 `.venv` 并安装依赖，或在已有 Python 环境下直接拉起服务）；
+2. **后台启动并核验就绪（优先推荐 `uv`）**：
+   - **优先利用 `uv`**：若本机已安装 `uv`，启动脚本与引导层会自动优先使用 `uv` 准备 Python 3.12 独立 `.venv` 并极速安装依赖；在包含 `pyproject.toml` 的源码目录中也可直接执行 `uv run cosmos-mcp start --open-browser`。
+   - **未安装 `uv` 与适配 Python 时**：引导用户安装 `uv`（官方安装指南：`https://docs.astral.sh/uv/getting-started/installation/`，GitHub Releases 下载：`https://github.com/astral-sh/uv/releases`；Windows PowerShell 一行安装：`powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"`；macOS / Linux：`curl -LsSf https://astral.sh/uv/install.sh | sh`），或在交互终端运行启动脚本按提示确认自动安装。
+   - Windows：在源码目录后台运行 `一键启动_Cosmos_MCP.bat`（优先调用 `uv` 创建独立 `.venv` 并安装依赖，或在已有 Python 环境下直接拉起服务）；
    - macOS / Linux：执行 `chmod +x start_cosmos_mcp.sh && ./start_cosmos_mcp.sh`。
    - 轮询 `http://127.0.0.1:8096/healthz` 确认本地控制台已就绪，并读取已生成的公网 `/mcp` 地址返回给用户。
 3. **安全红线（严禁越权）**：
@@ -37,9 +39,14 @@
    - **未安装 `git` 但已有 Python `3.10+`**：直接下载主分支源码归档 `https://github.com/cosmosomo/WebAI2PC/archive/refs/heads/main.zip`，右键「全部解压缩」到普通文件夹（启动脚本会自动识别系统 Python、Conda 或 `uv` 环境并跳过 Windows 商店空壳，自动创建 `.venv`）。
 2. **兜底选项：目标 Windows 电脑无 Python/Git 且无法安装时的离线包**：
    - **仅当目标 Windows 机器没有安装 Python 与 Git 且受环境限制无法安装时**，前往 `https://github.com/cosmosomo/WebAI2PC/releases` 下载内置免安装 Python 3.12 运行环境的完整离线压缩包 `*win64-full.zip`，**先完整解压到普通文件夹**（切勿直接在 WinRAR / 7-Zip / 资源管理器压缩包预览窗口里双击运行脚本）。
-3. **启动本地控制台**：
-   - **Windows**：进入源码或解压后的文件夹，双击 `一键启动_Cosmos_MCP.bat`。
-   - **macOS / Linux**：在终端进入目录，执行 `chmod +x start_cosmos_mcp.sh && ./start_cosmos_mcp.sh`。
+3. **启动本地控制台（优先推荐使用 `uv`）**：
+   - **推荐先安装 `uv`（免手动折腾 Python 环境）**：
+     - 官方安装指南：`https://docs.astral.sh/uv/getting-started/installation/`
+     - GitHub Releases 下载地址：`https://github.com/astral-sh/uv/releases`
+     - Windows（PowerShell）：`powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"`
+     - macOS / Linux：`curl -LsSf https://astral.sh/uv/install.sh | sh`
+   - **Windows**：进入源码或解压后的文件夹，双击 `一键启动_Cosmos_MCP.bat`（优先利用 `uv` 自动配置环境；若既无 `uv` 也无适配 Python 3.10~3.14，会交互询问是否自动安装 `uv`）；在包含 `pyproject.toml` 的源码目录中也可直接运行 `uv run cosmos-mcp start --open-browser`。
+   - **macOS / Linux**：在终端进入目录，执行 `chmod +x start_cosmos_mcp.sh && ./start_cosmos_mcp.sh`（同样优先利用 `uv`，缺失时询问自动安装）；在包含 `pyproject.toml` 的源码目录中也可直接运行 `uv run cosmos-mcp start --open-browser`。
    - 服务会在后台无窗口启动，并自动用浏览器打开本地控制台 `http://127.0.0.1:8096/`（页面标题为 `WebAI2PC · 本地控制台`）。
 
 ## 三、首次免注册连上网页版 Gemini / ChatGPT（三步走）

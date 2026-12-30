@@ -38,8 +38,20 @@
 
 ## 30-Second Quick Start
 
-1. **Download & Extract**: Grab the release archive from [GitHub Releases](https://github.com/cosmosomo/WebAI2PC/releases) (`Cosmos-MCP-v1.2.2-win64-full.zip` includes embedded Python 3.12 for zero-install Windows setup; use the standard `.zip` on macOS, Linux, or existing Python 3.10+) and extract it to a regular folder.
-2. **Launch & Copy Your MCP URL**: Double-click `一键启动_Cosmos_MCP.bat` on Windows (or run `./start_cosmos_mcp.sh` on macOS / Linux). `Cosmos Studio` opens at `http://127.0.0.1:8096/` and uses your OS built-in **OpenSSH** client (`Ed25519` local key + `SSHv2` encrypted tunnel + `HTTPS/TLS` + `OAuth 2.1 PKCE S256`) to generate a persistent `https://<domain>/mcp` endpoint. (If Windows SmartScreen appears on first launch, click `More info -> Run anyway`.)
+> **Recommended: Launch with [`uv`](https://docs.astral.sh/uv/getting-started/installation/)**: No manual Python installation required—the startup scripts and runtime bootstrapper **prioritize `uv`** to provision Python 3.12 and install dependencies in seconds. If neither `uv` nor a compatible Python `3.10–3.14` is found, the startup script will interactively ask whether to install `uv` automatically.
+> - **Official `uv` Installation Guide**: [https://docs.astral.sh/uv/getting-started/installation/](https://docs.astral.sh/uv/getting-started/installation/)
+> - **`uv` GitHub Releases Download**: [https://github.com/astral-sh/uv/releases](https://github.com/astral-sh/uv/releases)
+> - **One-line `uv` install**:
+>   - Windows (PowerShell): `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"`
+>   - macOS / Linux: `curl -LsSf https://astral.sh/uv/install.sh | sh`
+
+1. **Get the Source or Release Archive**:
+   - **Option A (Recommended · with `uv`)**: Clone the repository or extract the standard `.zip` (`Cosmos-MCP-v1.4.0.zip`) from [GitHub Releases](https://github.com/Latticect/WebAI2PC/releases) to a regular folder.
+   - **Option B (Windows Offline Fallback)**: Download `Cosmos-MCP-v*-win64-full.zip` (bundles embedded Python 3.12) from [GitHub Releases](https://github.com/Latticect/WebAI2PC/releases) and extract it completely into a regular folder.
+2. **Launch & Copy Your MCP URL**:
+   - **One-Click Script (auto-prioritizes `uv`)**: Double-click `一键启动_Cosmos_MCP.bat` on Windows (or run `./start_cosmos_mcp.sh` on macOS / Linux). If neither `uv` nor a compatible Python is present, the script prompts to install `uv` automatically.
+   - **Direct `uv` CLI (in a source checkout containing `pyproject.toml`)**: Run `uv run cosmos-mcp start --open-browser` (or `uv run cosmos-mcp panel --open-browser`).
+   - `Cosmos Studio` opens at `http://127.0.0.1:8096/` and uses your OS built-in **OpenSSH** client (`Ed25519` local key + `SSHv2` encrypted tunnel + `HTTPS/TLS` + `OAuth 2.1 PKCE S256`) to generate a persistent `https://<domain>/mcp` endpoint. (If Windows SmartScreen appears on first launch, click `More info -> Run anyway`.)
 3. **Connect in Gemini Web or ChatGPT Web** (**do NOT open the `/mcp` URL directly in your browser address bar; keep generated URLs and setup prompts strictly inside your own signed-in AI account and never post them publicly**):
    - **Google Gemini Web & Mobile**: Open [https://gemini.google.com/customize/connectors](https://gemini.google.com/customize/connectors) (or bottom-left menu `Personal Intelligence -> Connected Apps`), click `+ Custom`, paste `https://<domain>/mcp` into **`MCP Server URL`**, click `Next` to approve OAuth 2.1 ("1-Click Local Allow" on the same PC), and set `App actions` to `Always allow`. Start any chat with `@<your-connector-name>` (e.g., `@WebAI2PC`); your same-account mobile Gemini app syncs automatically.
    - **OpenAI ChatGPT Web (15s Direct OAuth or 1-Turn `Work` Built-In `ChatGPT Sites` · `Chat` Mode for Daily Coding)**: If your ChatGPT account allows external custom MCP servers, paste `https://<domain>/mcp` directly into Connectors (`+ -> Add custom MCP server` -> `OAuth`) for a 15-second setup. If your workspace blocks external custom MCP URLs (`403`) or you prefer 1-click AI setup, click **`Copy 1-Click Setup Prompt (for Work)`** in Studio and send it in any `Work` mode chat—it uses built-in `ChatGPT Sites` (no `Plugin Creator` required) with a revocable server-side `cmcp_` secret and polls `sites.get_deployment_status` until `has_mcp=true` in a single turn. Once installed, open a regular **`Chat` mode** tab and invoke `@WebAI2PC` (`pc_get_status`) for fast daily coding, Office edits, and tests without consuming `Work / Codex` quota, or use **`Work` mode** for multi-app workflows and Scheduled Tasks.
@@ -146,7 +158,7 @@ WebAI2PC enforces multiple independent hardware/OS and protocol layers: `/studio
 Click **`Copy 1-Click Setup Prompt (for Work)`** on the `Web ChatGPT` tab in `Cosmos Studio` and send it in any ChatGPT `Work` mode chat. Instead of requiring admin approval or pre-installing `Plugin Creator`, the prompt deploys an owner-only private `ChatGPT Sites` `/mcp` bridge backed by a revocable server-side `cmcp_` secret and polls `sites.get_deployment_status` until `has_mcp=true` in a single turn (~2 minutes). Afterward, open a regular `Chat` tab and type `@WebAI2PC` for zero-agent-quota daily use, while controlling read-only (`L1`) vs read/write (`L3`/`L4`) locally in `Cosmos Studio`.
 
 ### Do I need to install Python on Windows or configure router port forwarding?
-Neither. `Cosmos-MCP-v1.2.2-win64-full.zip` bundles an embedded Python 3.12 runtime for Windows 10/11, and all three gateway tiers establish outbound-only encrypted connections (`SSHv2` port 22 or `TLS / WSS` port 443)—requiring zero inbound port forwarding on home, campus, or office routers.
+Neither. With [`uv`](https://docs.astral.sh/uv/getting-started/installation/) (or the offline `Cosmos-MCP-v*-win64-full.zip` bundle on Windows 10/11), Python 3.12 and dependencies are provisioned automatically, and all three gateway tiers establish outbound-only encrypted connections (`SSHv2` port 22 or `TLS / WSS` port 443)—requiring zero inbound port forwarding on home, campus, or office routers.
 
 ## Documentation, Topic Guides & Policies
 

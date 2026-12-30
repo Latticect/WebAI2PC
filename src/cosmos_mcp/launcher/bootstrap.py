@@ -1372,9 +1372,14 @@ def find_uv_exe() -> Optional[str]:
             if base:
                 candidates.append(Path(base) / "uv" / "uv.exe")
                 candidates.append(Path(base) / ".local" / "bin" / "uv.exe")
+    else:
+        candidates.extend([Path("/opt/homebrew/bin/uv"), Path("/usr/local/bin/uv")])
     for cand in candidates:
-        if cand.is_file():
-            return str(cand)
+        try:
+            if cand.is_file() and (os.name == "nt" or os.access(cand, os.X_OK)):
+                return str(cand)
+        except OSError:
+            continue
     return None
 
 
@@ -1461,6 +1466,11 @@ def pip_install_with_mirror_fallback(
             return ok_uv_mirror
 
     # 2) Fallback: standard `python -m pip install`
+    # `uv venv` creates a seedless venv (no `pip` module); heal `pip` on demand before falling back.
+    if uv_bin:
+        py_path = Path(py_s)
+        if py_path.is_file() and not _has_pip(py_path):
+            heal_missing_pip(py_path, py_s)
 
     if find_links_args:
         cmd_wh = [
@@ -1704,7 +1714,7 @@ def ensure_runtime_environment(
         return {
             "ok": False,
             "error": "python_310_314_not_found",
-            "detail": "未检测到可用的 Python 3.10~3.14 解释器或 uv，请先安装 uv 或 Python 3.11/3.12（勾选 Add to PATH）。",
+            "detail": "未检测到可用的 Python 3.10~3.14 解释器或 uv，请优先安装 uv（https://docs.astral.sh/uv/getting-started/installation/）或 Python 3.12（勾选 Add to PATH）。",
         }
     if found is not None:
         base_exe, base_ver = found
@@ -1750,30 +1760,38 @@ def ensure_runtime_environment(
     used_uv_venv = False
     if not venv_py.is_file() and uv_bin:
         uv_py_spec = base_exe if base_exe else "3.12"
-        p_uv_venv = subprocess.run(
-            [uv_bin, "venv", "--python", uv_py_spec, str(venv_dir)],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=120.0,
-            env=_clean_subproc_env(),
-            creationflags=_popen_flags(),
-        )
-        if p_uv_venv.returncode == 0 and venv_py.is_file():
-            used_uv_venv = True
-            probed_uv = probe_python_version([str(venv_py)])
-            if probed_uv is not None:
-                _, base_ver = probed_uv
-        elif not base_exe:
-            return {
-                "ok": False,
-                "error": "venv_create_failed",
-                "detail": (p_uv_venv.stderr or "uv 创建虚拟环境失败")[-600:],
-            }
-        elif venv_dir.exists():
-            safe_trash_file(venv_dir, reason="uv_venv_fallback_stdlib", undo_dir=state_root / ".undo_history")
+        uv_err_detail = ""
+        try:
+            p_uv_venv = subprocess.run(
+                [uv_bin, "venv", "--python", uv_py_spec, str(venv_dir)],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=120.0,
+                env=_clean_subproc_env(),
+                creationflags=_popen_flags(),
+            )
+            if p_uv_venv.returncode == 0 and venv_py.is_file():
+                used_uv_venv = True
+                probed_uv = probe_python_version([str(venv_py)])
+                if probed_uv is not None:
+                    _, base_ver = probed_uv
+            else:
+                uv_err_detail = (p_uv_venv.stderr or "uv 创建虚拟环境失败")[-600:]
+        except Exception as exc:
+            uv_err_detail = str(exc)[-600:]
+
+        if not used_uv_venv:
+            if venv_dir.exists():
+                safe_trash_file(venv_dir, reason="uv_venv_fallback_stdlib", undo_dir=state_root / ".undo_history")
+            if not base_exe:
+                return {
+                    "ok": False,
+                    "error": "venv_create_failed",
+                    "detail": uv_err_detail or "uv 创建虚拟环境失败",
+                }
 
     if not venv_py.is_file() and base_exe:
         p_venv = subprocess.run(

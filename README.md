@@ -124,15 +124,22 @@
 
 ## 安装与启动
 
-### 方式一：下载发行包（推荐）
+> **优先推荐使用 [`uv`](https://docs.astral.sh/uv/getting-started/installation/) 启动**：无需手动安装或折腾 Python 版本，启动脚本与依赖引导均会**优先利用 `uv`** 自动配置 Python 3.12 独立环境并极速安装依赖；若本机既无 `uv` 也无适配的 Python 3.10–3.14，启动脚本会直接询问是否自动安装 `uv`。
+> - **uv 官方安装指南**：[https://docs.astral.sh/uv/getting-started/installation/](https://docs.astral.sh/uv/getting-started/installation/)
+> - **uv GitHub Releases 下载地址**：[https://github.com/astral-sh/uv/releases](https://github.com/astral-sh/uv/releases)
+> - **一行安装 `uv`**：
+>   - Windows（PowerShell）：`powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"`
+>   - macOS / Linux：`curl -LsSf https://astral.sh/uv/install.sh | sh`
 
-1. 前往 [GitHub Releases](https://github.com/Latticect/WebAI2PC/releases) 下载最新版本发行包：
-   - **Windows（免装 Python）**：选 `Cosmos-MCP-v*-win64-full.zip`
-   - **macOS / Linux / 已装 Python 3.10+**：选 `Cosmos-MCP-v1.4.0.zip`
+### 方式一：优先使用 `uv` 或下载发行包（推荐）
+
+1. 克隆本仓库源码，或前往 [GitHub Releases](https://github.com/Latticect/WebAI2PC/releases) 下载最新版本发行包：
+   - **已装 `uv` 或 Python 3.10+（推荐）**：选 `Cosmos-MCP-v1.4.0.zip`（或直接克隆源码）
+   - **Windows 无网/免装环境兜底**：选内置 Python 3.12 的 `Cosmos-MCP-v*-win64-full.zip`
 2. 完整解压到一个普通文件夹。
 3. 启动服务：
-   - **Windows**：双击 `一键启动_Cosmos_MCP.bat`（若出现 SmartScreen 提示，点「更多信息 → 仍要运行」）
-   - **macOS / Linux**：终端执行 `./start_cosmos_mcp.sh`
+   - **一键脚本启动（自动优先调用 `uv`）**：Windows 双击 `一键启动_Cosmos_MCP.bat`（若出现 SmartScreen 提示，点「更多信息 → 仍要运行」）；macOS / Linux 终端执行 `./start_cosmos_mcp.sh`。若未检测到 `uv` 与适配的 Python 版本，脚本会自动询问是否立即下载安装 `uv`。
+   - **命令行 `uv` 直接启动（仅限包含 `pyproject.toml` 的源码目录）**：`uv run cosmos-mcp start --open-browser`（或 `uv run cosmos-mcp panel --open-browser`）。
 4. 浏览器会自动打开本地控制台 `http://127.0.0.1:8096/`。
 
 ### 方式二：从源码运行（Python 3.10+）
